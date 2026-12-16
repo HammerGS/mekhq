@@ -79,6 +79,8 @@ import mekhq.gui.dialog.DataLoadingDialog;
 import mekhq.gui.dialog.MHQOptionsTreeDialog;
 import mekhq.gui.dialog.NewPlayerQuickstartDialog;
 import mekhq.gui.dialog.StoryArcSelectionDialog;
+import mekhq.gui.session.JoinSessionDialog;
+import mekhq.utilities.MHQInternationalization;
 
 public class StartupScreenPanel extends AbstractMHQPanel {
     private static final MMLogger LOGGER = MMLogger.create(StartupScreenPanel.class);
@@ -219,6 +221,13 @@ public class StartupScreenPanel extends AbstractMHQPanel {
             });
         });
 
+        MegaMekButton btnJoinSession = new MegaMekButton(
+              MHQInternationalization.getTextAt("mekhq.resources.CampaignSession", "startup.join.text"),
+              UIComponents.MainMenuButton.getComp(),
+              true);
+        btnJoinSession.addActionListener(
+              evt -> new JoinSessionDialog(getFrame(), app.getSessionManager()).setVisible(true));
+
         MegaMekButton btnMHQOptions = new MegaMekButton(resources.getString("MHQOptions.text"),
               UIComponents.MainMenuButton.getComp(),
               true);
@@ -298,6 +307,8 @@ public class StartupScreenPanel extends AbstractMHQPanel {
         add(btnLoadLastCampaign, c);
         c.gridy++;
         add(btnLoadStoryArc, c);
+        c.gridy++;
+        add(btnJoinSession, c);
         c.gridy++;
         add(btnMHQOptions, c);
         c.gridy++;

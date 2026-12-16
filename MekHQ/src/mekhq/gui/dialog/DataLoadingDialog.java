@@ -43,6 +43,7 @@ import java.awt.BorderLayout;
 import java.awt.Container;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.time.LocalDate;
@@ -111,6 +112,7 @@ import mekhq.gui.campaignOptions.CampaignOptionsDialog;
 import mekhq.gui.campaignOptions.CampaignOptionsDialog.CampaignOptionsDialogMode;
 import mekhq.gui.campaignOptions.CampaignOptionsPresetPicker;
 import mekhq.gui.utilities.EventDispatch;
+import mekhq.session.SessionCodec;
 
 public class DataLoadingDialog extends AbstractMHQDialogBasic implements PropertyChangeListener {
     private static final MMLogger LOGGER = MMLogger.create(DataLoadingDialog.class);
@@ -118,6 +120,8 @@ public class DataLoadingDialog extends AbstractMHQDialogBasic implements Propert
     // region Variable Declarations
     private final MekHQ application;
     private final File campaignFile;
+    /** The gzipped save of a GM's campaign to open as a view-only copy, or {@code null} for a normal load. */
+    private final byte[] sessionCopySave;
     private final Task task;
     private RawImagePanel splash;
     private JProgressBar progressBar;
@@ -193,15 +197,37 @@ public class DataLoadingDialog extends AbstractMHQDialogBasic implements Propert
         return new DataLoadingDialog(frame, application, null, false, true, completionHandler);
     }
 
+    /**
+     * Starts loading a view-only copy of a GM's campaign, received through a campaign session.
+     *
+     * @param frame             the frame hidden while loading
+     * @param application       the running application
+     * @param zippedSave        the gzipped campaign save the host sent
+     * @param completionHandler receives the loaded copy, or {@code null} if loading failed
+     *
+     * @return the loading dialog
+     */
+    public static DataLoadingDialog sessionCopy(final JFrame frame, final MekHQ application,
+          final byte[] zippedSave, final Consumer<Campaign> completionHandler) {
+        return new DataLoadingDialog(frame, application, null, zippedSave, false, false, completionHandler);
+    }
+
     private DataLoadingDialog(final JFrame frame, final MekHQ application, final @Nullable File campaignFile,
           final boolean isInAppNewCampaign, final boolean isNewPlayerQuickstart,
           final Consumer<Campaign> completionHandler) {
+        this(frame, application, campaignFile, null, isInAppNewCampaign, isNewPlayerQuickstart, completionHandler);
+    }
+
+    private DataLoadingDialog(final JFrame frame, final MekHQ application, final @Nullable File campaignFile,
+          final @Nullable byte[] sessionCopySave, final boolean isInAppNewCampaign,
+          final boolean isNewPlayerQuickstart, final Consumer<Campaign> completionHandler) {
         // Every caller hides its frame before loading, and Windows leaves windows owned by a hidden frame out of the
         // taskbar and Alt+Tab, so the loading screen has no owner and carries the MekHQ icon itself.
         super((JDialog) null, frame, false, "DataLoadingDialog", "DataLoadingDialog.title");
         AppIcons.applyToWindow(this, "mekhq");
         this.application = application;
         this.campaignFile = campaignFile;
+        this.sessionCopySave = sessionCopySave;
         this.isInAppNewCampaign = isInAppNewCampaign;
         this.isNewPlayerQuickstart = isNewPlayerQuickstart;
         this.completionHandler = completionHandler;
@@ -219,6 +245,13 @@ public class DataLoadingDialog extends AbstractMHQDialogBasic implements Propert
 
     public @Nullable File getCampaignFile() {
         return campaignFile;
+    }
+
+    /**
+     * @return {@code true} if this dialog is starting a new campaign, rather than loading a save or a session copy
+     */
+    private boolean isNewCampaign() {
+        return (campaignFile == null) && (sessionCopySave == null);
     }
 
     public Task getTask() {
@@ -304,7 +337,7 @@ public class DataLoadingDialog extends AbstractMHQDialogBasic implements Propert
                 progressBar.setString(resources.getString("loadingUnits.text"));
                 break;
             case 6:
-                progressBar.setString(resources.getString((getCampaignFile() == null) ?
+                progressBar.setString(resources.getString(isNewCampaign() ?
                                                                 "initializingNewCampaign.text" :
                                                                 "loadingCampaign.text"));
                 break;
@@ -312,7 +345,7 @@ public class DataLoadingDialog extends AbstractMHQDialogBasic implements Propert
                 final String applyingKey;
                 if (isNewPlayerQuickstart) {
                     applyingKey = "generatingNewPlayerCompany.text";
-                } else if (getCampaignFile() == null) {
+                } else if (isNewCampaign()) {
                     applyingKey = "applyingNewCampaign.text";
                 } else {
                     applyingKey = "applyingLoadedCampaign.text";
@@ -414,7 +447,20 @@ public class DataLoadingDialog extends AbstractMHQDialogBasic implements Propert
             setProgress(6);
             final Campaign campaign;
             boolean isNewCampaign = false;
-            if (getCampaignFile() == null) {
+            if (sessionCopySave != null) {
+                // region progress 6
+                LOGGER.info("[CampaignSession] Loading a view-only copy of {} bytes zipped", sessionCopySave.length);
+                campaign = CampaignLoader.loadFromStream(
+                      new ByteArrayInputStream(SessionCodec.gunzip(sessionCopySave)), getApplication());
+                campaign.setSessionCopy(true);
+                // endregion Progress 6
+
+                // region progress 7
+                setProgress(7);
+                // No upgrade prompt: the host only accepts players on its own version
+                CampaignLoader.applyLoadFixes(campaign);
+                // endregion Progress 7
+            } else if (getCampaignFile() == null) {
                 // region progress 6
                 LOGGER.info("Starting a new campaign");
                 campaign = CampaignFactory.createCampaign();

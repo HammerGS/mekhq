@@ -871,8 +871,9 @@ public final class BriefingTab extends CampaignGuiTab {
         }
 
         boolean stratConScenario = isStratConScenario(scenario);
-        btnDeploySelectedScenario.setEnabled(
-              stratConScenario && getCampaignGui().getStratConTab().isPresent());
+        btnDeploySelectedScenario.setEnabled(stratConScenario
+                                                   && getCampaignGui().getStratConTab().isPresent()
+                                                   && !getCampaign().isSessionCopy());
         refreshScenarioActionButtonEmphasis();
     }
 
@@ -2224,7 +2225,8 @@ public final class BriefingTab extends CampaignGuiTab {
         // later
         SwingUtilities.invokeLater(() -> scrollScenarioView.getVerticalScrollBar().setValue(0));
 
-        if (!scenario.getStatus().isCurrent()) {
+        if (!scenario.getStatus().isCurrent() || getCampaign().isSessionCopy()) {
+            // A view-only copy of a GM's campaign cannot start or resolve battles
             clearScenarioActionButtons();
             return;
         }
@@ -2312,6 +2314,7 @@ public final class BriefingTab extends CampaignGuiTab {
 
     public void changeMission() {
         final AbstractContract mission = comboMission.getSelectedItem();
+        final boolean isViewOnly = getCampaign().isSessionCopy();
         if (mission == null) {
             scrollMissionView.setViewportView(null);
             missionViewPanel = null;
@@ -2325,10 +2328,10 @@ public final class BriefingTab extends CampaignGuiTab {
             // This odd code is to make sure that the scrollbar stays at the top
             // I can't just call it here, because it ends up getting reset somewhere later
             SwingUtilities.invokeLater(() -> scrollMissionView.getVerticalScrollBar().setValue(0));
-            btnEditMission.setEnabled(true);
-            btnCompleteMission.setEnabled(mission.getStatus().isActive());
-            btnDeleteMission.setEnabled(true);
-            btnAddScenario.setEnabled(mission.isActiveOn(getCampaign().getLocalDate()));
+            btnEditMission.setEnabled(!isViewOnly);
+            btnCompleteMission.setEnabled(!isViewOnly && mission.getStatus().isActive());
+            btnDeleteMission.setEnabled(!isViewOnly);
+            btnAddScenario.setEnabled(!isViewOnly && mission.isActiveOn(getCampaign().getLocalDate()));
         }
         refreshGMGenerateScenariosAvailability();
         refreshScenarioTableData();

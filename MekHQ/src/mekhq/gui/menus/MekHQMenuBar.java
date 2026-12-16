@@ -56,6 +56,8 @@ import javax.swing.JOptionPane;
 import javax.swing.JTable;
 import javax.swing.KeyStroke;
 import javax.swing.UIManager;
+import javax.swing.event.MenuEvent;
+import javax.swing.event.MenuListener;
 import javax.xml.parsers.DocumentBuilder;
 
 import megamek.Version;
@@ -131,8 +133,12 @@ import mekhq.gui.dialog.reportDialogs.ReputationReportDialog;
 import mekhq.gui.dialog.reportDialogs.TransportReportDialog;
 import mekhq.gui.enums.MHQTabType;
 import mekhq.gui.scenarioTemplateEditor.ScenarioTemplateEditorDialog;
+import mekhq.gui.session.HostSessionDialog;
+import mekhq.gui.session.JoinSessionDialog;
 import mekhq.io.FileType;
 import mekhq.io.idReferenceClasses.PersonIdReference;
+import mekhq.session.CampaignSessionManager;
+import mekhq.session.SessionRole;
 import mekhq.utilities.MHQInternationalization;
 import mekhq.utilities.MHQXMLUtility;
 import org.w3c.dom.Document;
@@ -145,6 +151,7 @@ public class MekHQMenuBar extends JMenuBar {
     private static final MMLogger logger = MMLogger.create(MekHQMenuBar.class);
     private static final String MENU_ITEM_TEXT_SUFFIX = ".text";
     private static final String RESOURCE_BUNDLE = "mekhq.resources.MekHQMenuBar";
+    private static final String SESSION_RESOURCE_BUNDLE = "mekhq.resources.CampaignSession";
 
     private final CampaignGUI gui;
     private final MekHQ app;
@@ -180,12 +187,22 @@ public class MekHQMenuBar extends JMenuBar {
         getAccessibleContext().setAccessibleName("Main Menu");
 
         add(initFileMenu());
-        add(initMarketMenu());
+        JMenu menuMarket = initMarketMenu();
+        add(menuMarket);
         add(initReportsMenu());
         add(initViewMenu());
-        add(initManageCampaignMenu());
-        add(initDeveloperToolsMenu());
+        JMenu menuManageCampaign = initManageCampaignMenu();
+        add(menuManageCampaign);
+        JMenu menuDeveloperTools = initDeveloperToolsMenu();
+        add(menuDeveloperTools);
         add(initHelpMenu());
+
+        if (getCampaign().isSessionCopy()) {
+            // A view-only copy of a GM's campaign: these menus only hold things that change the campaign
+            menuMarket.setEnabled(false);
+            menuManageCampaign.setEnabled(false);
+            menuDeveloperTools.setEnabled(false);
+        }
     }
 
     @Override
@@ -254,9 +271,12 @@ public class MekHQMenuBar extends JMenuBar {
         menuNew.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_N, InputEvent.CTRL_DOWN_MASK));
         menuFile.add(menuNew);
 
-        menuFile.add(initImportMenu());
-        menuFile.add(initExportMenu());
+        JMenu menuImport = initImportMenu();
+        menuFile.add(menuImport);
+        JMenu menuExport = initExportMenu();
+        menuFile.add(menuExport);
         menuFile.add(initRefreshMenu());
+        menuFile.add(initSessionMenu(menuFile));
 
         JMenuItem menuOptions = createMenuItem("menuOptions.text", this::menuOptionsActionPerformed);
         setShiftShortcut(menuOptions, KeyEvent.VK_O);
@@ -292,7 +312,76 @@ public class MekHQMenuBar extends JMenuBar {
 
         menuFile.add(createMenuItem("menuExit.text", event -> getApplication().exit(true)));
 
+        if (getCampaign().isSessionCopy()) {
+            // A view-only copy of a GM's campaign cannot be saved or changed. Load and New stay: they are how a
+            // player gets back to a campaign of their own.
+            menuSave.setEnabled(false);
+            menuImport.setEnabled(false);
+            menuExport.setEnabled(false);
+            menuOptions.setEnabled(false);
+            miGameOptions.setEnabled(false);
+        }
+
         return menuFile;
+    }
+
+    /**
+     * The Campaign Session menu: host this campaign for players to look at, or join a GM's session. Which items are
+     * enabled is worked out each time the File menu opens, because a session can start and stop while the window is
+     * open.
+     *
+     * @param menuFile the File menu this sub-menu sits in
+     *
+     * @return the sub-menu
+     */
+    private JMenu initSessionMenu(JMenu menuFile) {
+        final CampaignSessionManager sessionManager = getApplication().getSessionManager();
+        JMenu menuSession = new JMenu(MHQInternationalization.getTextAt(SESSION_RESOURCE_BUNDLE,
+              "menu.session.text"));
+
+        JMenuItem miHost = new JMenuItem(MHQInternationalization.getTextAt(SESSION_RESOURCE_BUNDLE,
+              "menu.host.text"));
+        miHost.addActionListener(event -> new HostSessionDialog(getFrame(), getCampaign(), sessionManager)
+                                                .setVisible(true));
+        menuSession.add(miHost);
+
+        JMenuItem miStop = new JMenuItem(MHQInternationalization.getTextAt(SESSION_RESOURCE_BUNDLE,
+              "menu.stop.text"));
+        miStop.addActionListener(event -> sessionManager.stopHosting());
+        menuSession.add(miStop);
+
+        JMenuItem miJoin = new JMenuItem(MHQInternationalization.getTextAt(SESSION_RESOURCE_BUNDLE,
+              "menu.join.text"));
+        miJoin.addActionListener(event -> new JoinSessionDialog(getFrame(), sessionManager).setVisible(true));
+        menuSession.add(miJoin);
+
+        JMenuItem miLeave = new JMenuItem(MHQInternationalization.getTextAt(SESSION_RESOURCE_BUNDLE,
+              "menu.leave.text"));
+        miLeave.addActionListener(event -> sessionManager.leave());
+        menuSession.add(miLeave);
+
+        menuFile.addMenuListener(new MenuListener() {
+            @Override
+            public void menuSelected(MenuEvent event) {
+                SessionRole role = sessionManager.getRole();
+                boolean isViewOnly = getCampaign().isSessionCopy();
+                miHost.setEnabled((role == SessionRole.LOCAL) && !isViewOnly);
+                miStop.setEnabled(role == SessionRole.HOST);
+                miJoin.setEnabled(role != SessionRole.HOST);
+                miLeave.setEnabled(sessionManager.isActive() && (role == SessionRole.CLIENT));
+            }
+
+            @Override
+            public void menuDeselected(MenuEvent event) {
+                // Nothing to do
+            }
+
+            @Override
+            public void menuCanceled(MenuEvent event) {
+                // Nothing to do
+            }
+        });
+        return menuSession;
     }
 
     /**

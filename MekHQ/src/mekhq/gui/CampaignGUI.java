@@ -132,6 +132,7 @@ import mekhq.campaign.work.RepairTechEligibility;
 import mekhq.campaign.work.TechTaskEstimate;
 import mekhq.campaign.work.WorkTimeEstimate;
 import mekhq.gui.baseComponents.ScalingWidthConstrainedPanel;
+import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogNotification;
 import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogSimple;
 import mekhq.gui.baseComponents.roundedComponents.AccentRoundedJButton;
 import mekhq.gui.baseComponents.roundedComponents.AccentRoundedJButton.Accent;
@@ -148,6 +149,7 @@ import mekhq.gui.model.LocationFilterItem;
 import mekhq.gui.model.PartsTableModel;
 import mekhq.gui.preferences.TabOrderPreference;
 import mekhq.gui.roleplay.OracleConsole;
+import mekhq.gui.session.SessionBanner;
 import mekhq.gui.view.AdvanceTimePanel;
 import mekhq.gui.view.CommandSummaryPanel;
 import mekhq.gui.view.CurrentLocationPanel;
@@ -276,7 +278,10 @@ public class CampaignGUI extends JPanel {
         activateTab(warehouseTab);
         activateTab(repairBayTab);
         activateTab(infirmaryTab);
-        activateTab(mekLabTab);
+        if (!getCampaign().isSessionCopy()) {
+            // The Mek Lab edits a live unit, so a view-only copy of a GM's campaign does not get one
+            activateTab(mekLabTab);
+        }
         activateTab(financesTab);
     }
     // endregion Constructors
@@ -407,8 +412,12 @@ public class CampaignGUI extends JPanel {
 
         setLayout(new BorderLayout());
 
+        JPanel pnlHeader = new JPanel(new BorderLayout());
+        pnlHeader.add(new SessionBanner(getApplication().getSessionManager()), BorderLayout.PAGE_START);
+        pnlHeader.add(pnlTop, BorderLayout.CENTER);
+
         add(tabMain, BorderLayout.CENTER);
-        add(pnlTop, BorderLayout.PAGE_START);
+        add(pnlHeader, BorderLayout.PAGE_START);
         add(statusPanel, BorderLayout.PAGE_END);
 
         refreshWindowTitle();
@@ -563,6 +572,12 @@ public class CampaignGUI extends JPanel {
         pnlTop.add(Box.createHorizontalStrut(SMALL_GAP));
         pnlTop.add(advanceTimePanel);
         pnlTop.add(createCampaignControlPanel(140, 170));
+        if (getCampaign().isSessionCopy()) {
+            // A view-only copy of a GM's campaign: no day buttons, and no markets to buy from
+            advanceTimePanel.setVisible(false);
+            btnContractMarket.setEnabled(false);
+            btnUnitMarket.setEnabled(false);
+        }
 
         // The box layout stretches every child to the panel's height, so the button is squared to that height,
         // measured once all the other children are in place.
@@ -699,6 +714,7 @@ public class CampaignGUI extends JPanel {
         RoundedMMToggleButton btnGMMode = new RoundedMMToggleButton(resourceMap.getString("btnGMMode.text"));
         btnGMMode.setToolTipText(resourceMap.getString("btnGMMode.toolTipText"));
         btnGMMode.setSelected(getCampaign().isGM());
+        btnGMMode.setEnabled(!getCampaign().isSessionCopy());
         btnGMMode.addActionListener(event -> {
             getCampaign().setGMMode(btnGMMode.isSelected());
             windowMenu.refreshGMMenuItems();
@@ -758,6 +774,16 @@ public class CampaignGUI extends JPanel {
 
     public FinancesTab getFinancesTab() {
         return financesTab;
+    }
+
+    /**
+     * @return the type of the tab showing in the main tab strip, or {@code null} if none is selected
+     */
+    public @Nullable MHQTabType getSelectedTabType() {
+        if (tabMain.getSelectedComponent() instanceof CampaignGuiTab tab) {
+            return tab.tabType();
+        }
+        return null;
     }
 
     /**
@@ -1124,6 +1150,13 @@ public class CampaignGUI extends JPanel {
      * @param frame The parent frame in which to display the error message. May be null.
      */
     public static boolean saveCampaign(JFrame frame, Campaign campaign, File file, boolean isForBugReport) {
+        if (campaign.isSessionCopy()) {
+            logger.info("[CampaignSession] Gate: a view-only copy cannot be saved");
+            new ImmersiveDialogNotification(campaign,
+                  getTextAt("mekhq.resources.CampaignSession", "save.refused"), true);
+            return false;
+        }
+
         String path = file.getPath();
         if (!path.endsWith(".cpnx") && !path.endsWith(".cpnx.gz")) {
             path += ".cpnx";
@@ -2135,7 +2168,9 @@ public class CampaignGUI extends JPanel {
      * hangars, and no personnel.
      */
     private void refreshCampaignControlButtons() {
-        btnCommandGenerator.setVisible(isHangarEmpty() && getPlayerPersonnel().isEmpty());
+        btnCommandGenerator.setVisible(!getCampaign().isSessionCopy()
+                                             && isHangarEmpty()
+                                             && getPlayerPersonnel().isEmpty());
     }
 
     private boolean isHangarEmpty() {

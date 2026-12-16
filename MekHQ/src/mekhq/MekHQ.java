@@ -135,6 +135,8 @@ import mekhq.gui.preferences.StringPreference;
 import mekhq.gui.utilities.ObservableString;
 import mekhq.service.AutosaveService;
 import mekhq.service.IAutosaveService;
+import mekhq.session.CampaignSessionManager;
+import mekhq.session.ViewOnlyMode;
 import mekhq.utilities.ScenarioUtils;
 
 /**
@@ -174,7 +176,11 @@ public class MekHQ implements GameListener {
 
     private final IconPackage iconPackage = new IconPackage();
 
+    /** How long to wait on exit for a session's goodbye to be sent, in milliseconds. */
+    private static final long SESSION_GOODBYE_MILLIS = 250;
+
     private final IAutosaveService autosaveService;
+    private final CampaignSessionManager sessionManager;
     // endregion Variable Declarations
     private static final SanityInputFilter sanityInputFilter = new SanityInputFilter();
     private static final String defaultTheme = "com.formdev.flatlaf.FlatDarculaLaf";
@@ -241,6 +247,14 @@ public class MekHQ implements GameListener {
 
     private MekHQ() {
         this.autosaveService = new AutosaveService();
+        this.sessionManager = new CampaignSessionManager(this);
+    }
+
+    /**
+     * @return the manager that hosts or joins campaign sessions for this window
+     */
+    public CampaignSessionManager getSessionManager() {
+        return sessionManager;
     }
 
     /**
@@ -288,6 +302,8 @@ public class MekHQ implements GameListener {
      * restart back to the splash screen
      */
     public void restart() {
+        sessionManager.shutdown();
+        ViewOnlyMode.setActive(false);
         deactivateCampaign();
         new StartupScreenPanel(this).getFrame().setVisible(true);
     }
@@ -351,7 +367,8 @@ public class MekHQ implements GameListener {
     }
 
     public void exit(boolean includeSavePrompt) {
-        if (includeSavePrompt) {
+        // A view-only copy of a GM's campaign cannot be saved, so there is nothing to ask
+        if (includeSavePrompt && !ViewOnlyMode.isActive()) {
             int savePrompt = JOptionPane.showConfirmDialog(null,
                   "Do you want to save the game before quitting MekHQ?",
                   "Save First?",
@@ -366,6 +383,15 @@ public class MekHQ implements GameListener {
         }
 
         // Actually close MHQ
+        if (sessionManager.isActive()) {
+            sessionManager.shutdown();
+            try {
+                // Give the goodbye a moment to reach the other side before the process ends
+                Thread.sleep(SESSION_GOODBYE_MILLIS);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+            }
+        }
         if (campaignGUI != null) {
             campaignGUI.getFrame().dispose();
         }
@@ -384,9 +410,11 @@ public class MekHQ implements GameListener {
      * @param campaign the {@link Campaign} to be activated
      */
     public void activateCampaign(Campaign campaign) {
+        sessionManager.onCampaignActivating(campaign);
         deactivateCampaign();
+        ViewOnlyMode.setActive(campaign.isSessionCopy());
         campaignController = new CampaignController(this, campaign);
-        campaignController.setHost(campaign.getId());
+        campaignController.setSessionRole(sessionManager.getRole());
         campaignGUI = new CampaignGUI(this);
         campaign.setGUI(campaignGUI);
         campaignController.activate();

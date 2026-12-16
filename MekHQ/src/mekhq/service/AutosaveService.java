@@ -112,6 +112,10 @@ public class AutosaveService implements IAutosaveService {
     }
 
     private void performAutosave(final Campaign campaign) {
+        if (campaign.isSessionCopy()) {
+            LOGGER.debug("[CampaignSession] Gate: no autosave for a view-only copy");
+            return;
+        }
         try {
             final String fileName = getAutosaveFilename(campaign);
             if (!StringUtility.isNullOrBlank(fileName)) {

@@ -44,11 +44,16 @@ import javax.swing.JPopupMenu;
 import javax.swing.KeyStroke;
 import javax.swing.event.MouseInputAdapter;
 
+import megamek.logging.MMLogger;
+import mekhq.session.ViewOnlyMode;
+
 /**
  * Provides a popup menu adapter for a component which also ensures that the accessibility chord SHIFT+F10 opens the
  * popup as well.
  */
 public abstract class JPopupMenuAdapter extends MouseInputAdapter implements ActionListener {
+    private static final MMLogger LOGGER = MMLogger.create(JPopupMenuAdapter.class);
+
     public static final String COMMAND_OPEN_POPUP = "SHIFT_F10";
 
     /**
@@ -66,6 +71,9 @@ public abstract class JPopupMenuAdapter extends MouseInputAdapter implements Act
         component.getActionMap().put(COMMAND_OPEN_POPUP, new AbstractAction() {
             @Override
             public void actionPerformed(ActionEvent e) {
+                if (isBlockedForViewOnly()) {
+                    return;
+                }
                 createPopupMenu().ifPresent(popup ->
                                                   popup.show(component, component.getX(), component.getY()));
             }
@@ -91,8 +99,22 @@ public abstract class JPopupMenuAdapter extends MouseInputAdapter implements Act
         maybeShowPopup(e);
     }
 
+    /**
+     * A view-only copy of a GM's campaign gets no right-click menus, because most of their entries change the
+     * campaign.
+     *
+     * @return {@code true} if the popup must not open
+     */
+    private static boolean isBlockedForViewOnly() {
+        if (ViewOnlyMode.isActive()) {
+            LOGGER.debug("[CampaignSession] Gate: right-click menu blocked on a view-only copy");
+            return true;
+        }
+        return false;
+    }
+
     private void maybeShowPopup(MouseEvent e) {
-        if (e.isPopupTrigger()) {
+        if (e.isPopupTrigger() && !isBlockedForViewOnly()) {
             createPopupMenu().ifPresent(popup -> popup.show(e.getComponent(), e.getX(), e.getY()));
         }
     }

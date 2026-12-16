@@ -32,7 +32,6 @@
  */
 package mekhq.campaign;
 
-import java.util.UUID;
 import javax.swing.SwingUtilities;
 
 import megamek.common.event.Subscribe;
@@ -41,6 +40,7 @@ import mekhq.campaign.events.StoryFinishedEvent;
 import mekhq.campaign.universe.commandGeneration.SupportCarrierReconciler;
 import mekhq.campaign.universe.commandGeneration.SupportUnitGenerator;
 import mekhq.gui.campaignOptions.optionChangeDialogs.SupportTeamsCampaignOptionsChangedConfirmationDialog;
+import mekhq.session.SessionRole;
 
 /**
  * Manages the timeline of a {@link Campaign}.
@@ -48,8 +48,7 @@ import mekhq.gui.campaignOptions.optionChangeDialogs.SupportTeamsCampaignOptions
 public class CampaignController {
     private final MekHQ app;
     private final Campaign localCampaign;
-    private boolean isHost;
-    private UUID host;
+    private SessionRole sessionRole = SessionRole.LOCAL;
     private final CampaignEventProcessor campaignEventProcessor;
 
     /**
@@ -111,31 +110,23 @@ public class CampaignController {
     }
 
     /**
-     * Gets the unique identifier of the campaign hosting this session.
+     * Gets the part this window plays in a campaign session.
      *
-     * @return The unique identifier of the host campaign.
+     * @return {@link SessionRole#LOCAL} outside a session, {@link SessionRole#HOST} for the GM hosting one, or
+     *       {@link SessionRole#CLIENT} for a player looking at a view-only copy
      */
-    public UUID getHost() {
-        return host;
+    public SessionRole getSessionRole() {
+        return sessionRole;
     }
 
     /**
-     * Sets the unique identifier of the campaign hosting this session.
+     * Sets the part this window plays in a campaign session. The role is always set explicitly: a player's copy has
+     * the same campaign id as the GM's, so the id cannot tell the two apart.
      *
-     * @param id The unique identifier of the host campaign.
+     * @param sessionRole the new role
      */
-    public void setHost(UUID id) {
-        host = id;
-        isHost = getLocalCampaign().getId().equals(id);
-    }
-
-    /**
-     * Gets a value indicating whether the local Campaign is hosting this session.
-     *
-     * @return {@code true} if the local campaign is hosting this session, otherwise {@code false}.
-     */
-    public boolean isHost() {
-        return isHost;
+    public void setSessionRole(SessionRole sessionRole) {
+        this.sessionRole = sessionRole;
     }
 
     /**
