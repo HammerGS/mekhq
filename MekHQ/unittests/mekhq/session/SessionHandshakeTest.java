@@ -1,0 +1,364 @@
+/*
+ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
+ *
+ * This file is part of MekHQ.
+ *
+ * MekHQ is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License (GPL),
+ * version 3 or (at your option) any later version,
+ * as published by the Free Software Foundation.
+ *
+ * MekHQ is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty
+ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * A copy of the GPL should have been included with this project;
+ * if not, see <https://www.gnu.org/licenses/>.
+ *
+ * NOTICE: The MegaMek organization is a non-profit group of volunteers
+ * creating free software for the BattleTech community.
+ *
+ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
+ * of The Topps Company, Inc. All Rights Reserved.
+ *
+ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
+ * InMediaRes Productions, LLC.
+ *
+ * MechWarrior Copyright Microsoft Corporation. MekHQ was created under
+ * Microsoft's "Game Content Usage Rules"
+ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
+ * affiliated with Microsoft.
+ */
+package mekhq.session;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+import mekhq.session.SessionMessage.Hello;
+import mekhq.session.SessionMessage.HostState;
+import mekhq.session.SessionMessage.Reject;
+import mekhq.session.SessionMessage.RejectReason;
+import mekhq.session.SessionMessage.Snapshot;
+import mekhq.session.SessionMessage.SnapshotReason;
+import mekhq.session.SessionMessage.Welcome;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/**
+ * A host and its players, run in one process over localhost: who gets in, who is turned away, and what a player is
+ * and is not allowed to send.
+ */
+class SessionHandshakeTest {
+    private static final String VERSION = "0.51.01";
+    private static final String PASSWORD = "hunter2";
+    private static final long WAIT_SECONDS = 10;
+
+    /** Records what the host reports, so a test can wait for it. */
+    private static final class HostEvents implements SessionHostListener {
+        private final BlockingQueue<ConnectedPlayer> joined = new LinkedBlockingQueue<>();
+        private final BlockingQueue<String> left = new LinkedBlockingQueue<>();
+        private final BlockingQueue<ConnectedPlayer> presence = new LinkedBlockingQueue<>();
+        private final BlockingQueue<String> snapshotRequests = new LinkedBlockingQueue<>();
+
+        @Override
+        public void playerJoined(ConnectedPlayer player) {
+            joined.add(player);
+        }
+
+        @Override
+        public void playerLeft(String playerName, String reason) {
+            left.add(playerName);
+        }
+
+        @Override
+        public void presenceChanged(ConnectedPlayer player) {
+            presence.add(player);
+        }
+
+        @Override
+        public void snapshotRequested(String playerName) {
+            snapshotRequests.add(playerName);
+        }
+    }
+
+    /** Records what a player's connection reports, so a test can wait for it. */
+    private static final class ClientEvents implements SessionClientListener {
+        private final BlockingQueue<Welcome> welcomes = new LinkedBlockingQueue<>();
+        private final BlockingQueue<Reject> rejects = new LinkedBlockingQueue<>();
+        private final BlockingQueue<Snapshot> snapshots = new LinkedBlockingQueue<>();
+        private final BlockingQueue<byte[]> payloads = new LinkedBlockingQueue<>();
+        private final BlockingQueue<HostState> hostStates = new LinkedBlockingQueue<>();
+        private final BlockingQueue<String> disconnects = new LinkedBlockingQueue<>();
+
+        @Override
+        public void welcomed(Welcome welcome) {
+            welcomes.add(welcome);
+        }
+
+        @Override
+        public void rejected(Reject reject) {
+            rejects.add(reject);
+        }
+
+        @Override
+        public void snapshotReceived(Snapshot snapshot, byte[] zippedSave) {
+            snapshots.add(snapshot);
+            payloads.add(zippedSave);
+        }
+
+        @Override
+        public void hostStateChanged(HostState state) {
+            hostStates.add(state);
+        }
+
+        @Override
+        public void disconnected(String reason) {
+            disconnects.add(reason);
+        }
+    }
+
+    private HostEvents hostEvents;
+    private CampaignSessionHost host;
+    private final List<CampaignSessionClient> clients = new ArrayList<>();
+
+    @BeforeEach
+    void startHost() throws IOException {
+        hostEvents = new HostEvents();
+        host = new CampaignSessionHost(new HostSettings(0, PASSWORD, 2, "GM", "Gray Death Legion", VERSION, VERSION),
+              hostEvents, Runnable::run);
+        host.start();
+    }
+
+    @AfterEach
+    void stopEverything() {
+        for (CampaignSessionClient client : clients) {
+            client.disconnect();
+        }
+        host.stop();
+    }
+
+    private ClientEvents join(String name, String password, String version) throws IOException {
+        ClientEvents events = new ClientEvents();
+        CampaignSessionClient client = new CampaignSessionClient(
+              new JoinSettings("localhost", host.getPort(), password, name, version, VERSION), events, Runnable::run);
+        clients.add(client);
+        client.connect();
+        return events;
+    }
+
+    private static <T> T await(BlockingQueue<T> queue) throws InterruptedException {
+        T value = queue.poll(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertNotNull(value, "timed out waiting for an event");
+        return value;
+    }
+
+    @Test
+    void aPlayerWithTheRightPasswordAndVersionJoins() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+
+        Welcome welcome = await(alice.welcomes);
+        assertEquals("Gray Death Legion", welcome.campaignName());
+        assertEquals("GM", welcome.gmName());
+        assertEquals(List.of("Alice"), welcome.connectedPlayers());
+        assertEquals("Alice", await(hostEvents.joined).name());
+        assertEquals(HostState.IDLE, await(alice.hostStates));
+        assertEquals(1, host.getPlayers().size());
+    }
+
+    @Test
+    void aWrongPasswordIsRefused() throws Exception {
+        ClientEvents alice = join("Alice", "wrong", VERSION);
+
+        assertEquals(RejectReason.BAD_PASSWORD, await(alice.rejects).reason());
+        await(alice.disconnects);
+        assertTrue(host.getPlayers().isEmpty());
+        assertNull(hostEvents.joined.poll());
+    }
+
+    @Test
+    void aDifferentVersionIsRefusedAndToldTheHostsVersion() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, "0.50.00");
+
+        Reject reject = await(alice.rejects);
+        assertEquals(RejectReason.VERSION_MISMATCH, reject.reason());
+        assertTrue(reject.detail().contains(VERSION));
+    }
+
+    @Test
+    void aNameAlreadyInUseIsRefusedWhateverItsCase() throws Exception {
+        await(join("Alice", PASSWORD, VERSION).welcomes);
+
+        ClientEvents second = join("ALICE", PASSWORD, VERSION);
+
+        assertEquals(RejectReason.NAME_TAKEN, await(second.rejects).reason());
+    }
+
+    @Test
+    void aBlankNameIsRefused() throws Exception {
+        ClientEvents nobody = join("   ", PASSWORD, VERSION);
+
+        assertEquals(RejectReason.BAD_NAME, await(nobody.rejects).reason());
+    }
+
+    @Test
+    void aFullSessionRefusesTheNextPlayer() throws Exception {
+        await(join("Alice", PASSWORD, VERSION).welcomes);
+        await(join("Bob", PASSWORD, VERSION).welcomes);
+
+        ClientEvents carol = join("Carol", PASSWORD, VERSION);
+
+        assertEquals(RejectReason.SESSION_FULL, await(carol.rejects).reason());
+    }
+
+    @Test
+    void aPublishedCopyReachesEveryPlayerUnchanged() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        ClientEvents bob = join("Bob", PASSWORD, VERSION);
+        await(alice.welcomes);
+        await(bob.welcomes);
+        byte[] save = SessionCodec.gzip("<campaign/>".getBytes());
+
+        long seq = host.publishSnapshot(SnapshotReason.NEW_DAY, "3052-04-15", save);
+
+        for (ClientEvents player : List.of(alice, bob)) {
+            Snapshot snapshot = await(player.snapshots);
+            assertEquals(seq, snapshot.snapshotSeq());
+            assertEquals("3052-04-15", snapshot.campaignDate());
+            assertEquals(SnapshotReason.NEW_DAY, snapshot.reason());
+            assertArrayEquals(save, await(player.payloads));
+        }
+    }
+
+    @Test
+    void theNewestCopyCanBeSentAgainToOnePlayer() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+        assertFalse(host.sendLatestSnapshot("Alice", SnapshotReason.CONNECT), "there is no copy yet");
+        long seq = host.publishSnapshot(SnapshotReason.MANUAL, "3052-04-15", new byte[] { 1 });
+        await(alice.snapshots);
+
+        assertTrue(host.sendLatestSnapshot("Alice", SnapshotReason.REQUESTED));
+
+        Snapshot again = await(alice.snapshots);
+        assertEquals(seq, again.snapshotSeq());
+        assertEquals(SnapshotReason.REQUESTED, again.reason());
+    }
+
+    @Test
+    void presenceReachesTheHost() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+
+        clients.get(0).sendPresence("WAREHOUSE", "Medium Laser", List.of("HANGAR"), 3);
+
+        ConnectedPlayer seen = await(hostEvents.presence);
+        assertEquals("Alice", seen.name());
+        assertEquals("WAREHOUSE", seen.tab());
+        assertEquals("Medium Laser", seen.selection());
+        assertEquals(List.of("HANGAR"), seen.detachedTabs());
+        assertEquals(3, seen.snapshotSeq());
+    }
+
+    @Test
+    void anOverlongPresenceLabelIsCutShort() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+
+        clients.get(0).sendPresence("x".repeat(500), "", List.of(), 0);
+
+        assertEquals(SessionLimits.MAX_LABEL_LENGTH, await(hostEvents.presence).tab().length());
+    }
+
+    @Test
+    void aSecondCopyRequestRightAwayIsIgnored() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+
+        clients.get(0).requestSnapshot();
+        clients.get(0).requestSnapshot();
+        clients.get(0).sendPresence("HANGAR", "", List.of(), 0);
+
+        assertEquals("Alice", await(hostEvents.snapshotRequests));
+        // The presence message was sent after both requests, so both have been handled by now
+        await(hostEvents.presence);
+        assertNull(hostEvents.snapshotRequests.poll(), "the second request is ignored");
+    }
+
+    @Test
+    void aKickedPlayerIsToldAndRemoved() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+
+        assertTrue(host.kick("Alice"));
+
+        assertEquals(RejectReason.KICKED, await(alice.rejects).reason());
+        assertEquals("Alice", await(hostEvents.left));
+        assertTrue(host.getPlayers().isEmpty());
+    }
+
+    @Test
+    void aPlayerWhoLeavesIsRemoved() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+
+        clients.get(0).disconnect();
+
+        assertEquals("Alice", await(hostEvents.left));
+        await(alice.disconnects);
+    }
+
+    @Test
+    void stoppingTheHostDisconnectsPlayers() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+        assertEquals(HostState.IDLE, await(alice.hostStates));
+
+        host.stop();
+
+        assertEquals(HostState.CLOSING, await(alice.hostStates));
+        await(alice.disconnects);
+        assertFalse(host.isRunning());
+    }
+
+    @Test
+    void aPlayerWhoSendsAHostOnlyMessageIsDropped() throws Exception {
+        try (Socket socket = new Socket("localhost", host.getPort())) {
+            SessionCodec.write(socket.getOutputStream(), new Hello(VERSION, VERSION, PASSWORD, "Mallory"));
+            assertEquals("Mallory", await(hostEvents.joined).name());
+
+            // A campaign copy is something only the host sends. A player sending one must change nothing.
+            SessionCodec.write(socket.getOutputStream(), new Snapshot(99, "3052-01-01", SnapshotReason.MANUAL),
+                  new byte[] { 1, 2, 3 });
+
+            assertEquals("Mallory", await(hostEvents.left));
+            assertTrue(host.getPlayers().isEmpty());
+            assertEquals(0, host.getLatestSnapshotSeq(), "the host kept none of what the player sent");
+        }
+    }
+
+    @Test
+    void aConnectionThatSkipsHelloIsDropped() throws Exception {
+        try (Socket socket = new Socket("localhost", host.getPort())) {
+            SessionCodec.write(socket.getOutputStream(), new SessionMessage.SnapshotRequest());
+
+            // The host closes the socket, so the next read reaches the end of the stream
+            assertEquals(-1, socket.getInputStream().read());
+            assertTrue(host.getPlayers().isEmpty());
+            assertNull(hostEvents.snapshotRequests.poll());
+        }
+    }
+}
