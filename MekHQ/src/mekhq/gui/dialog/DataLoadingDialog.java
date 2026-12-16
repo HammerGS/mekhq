@@ -34,11 +34,8 @@ package mekhq.gui.dialog;
 
 import static java.util.Arrays.sort;
 import static mekhq.campaign.enums.DailyReportType.POLITICS;
-import static mekhq.campaign.universe.warriorsAlmanac.WarriorsAlmanacEntry.buildAlmanacPartsData;
-import static mekhq.campaign.universe.warriorsAlmanac.WarriorsAlmanacEntry.buildAlmanacUnitsData;
 import static mekhq.gui.campaignOptions.CampaignOptionsDialog.CampaignOptionsDialogMode.STARTUP;
 import static mekhq.gui.campaignOptions.CampaignOptionsDialog.CampaignOptionsDialogMode.STARTUP_ABRIDGED;
-import static mekhq.utilities.EntityUtilities.isUnsupportedEntity;
 import static mekhq.utilities.MHQInternationalization.getFormattedTextAt;
 import static mekhq.utilities.MHQInternationalization.getTextAt;
 
@@ -50,7 +47,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -71,7 +67,6 @@ import megamek.client.ui.widget.RawImagePanel;
 import megamek.common.loaders.MekSummaryCache;
 import megamek.common.options.OptionsConstants;
 import megamek.common.ui.AppIcons;
-import megamek.common.units.Entity;
 import megamek.logging.MMLogger;
 import megamek.release.ReleaseChannel;
 import mekhq.CampaignPreset;
@@ -87,8 +82,8 @@ import mekhq.campaign.campaignOptions.CampaignOptions;
 import mekhq.campaign.events.OptionsChangedEvent;
 import mekhq.campaign.finances.CurrencyManager;
 import mekhq.campaign.finances.financialInstitutions.FinancialInstitutions;
+import mekhq.campaign.io.CampaignLoader;
 import mekhq.campaign.io.CustomUnitFileUUIDRepair;
-import mekhq.campaign.market.PartsStore;
 import mekhq.campaign.mission.contract.contractGeneration.RandomOperationNameGenerator;
 import mekhq.campaign.mission.scenarios.atb.AtBScenarioModifier;
 import mekhq.campaign.personnel.Bloodname;
@@ -104,7 +99,6 @@ import mekhq.campaign.personnel.skills.SkillType;
 import mekhq.campaign.reputation.camOpsReputation.ForceReputationController;
 import mekhq.campaign.roleplay.JournalRescue;
 import mekhq.campaign.roleplay.RandomOracleGenerator;
-import mekhq.campaign.unit.Unit;
 import mekhq.campaign.universe.Factions;
 import mekhq.campaign.universe.RandomFactionGenerator;
 import mekhq.campaign.universe.Systems;
@@ -506,27 +500,15 @@ public class DataLoadingDialog extends AbstractMHQDialogBasic implements Propert
 
                 // And then load the campaign object from it.
                 try (FileInputStream fis = new FileInputStream(getCampaignFile())) {
-                    campaign = CampaignFactory.newInstance(getApplication()).createCampaign(fis);
-                    // Restores all transient attributes from serialized objects
-                    campaign.restore();
-                    campaign.cleanUp();
+                    campaign = CampaignLoader.loadFromStream(fis, getApplication());
                 }
-                // Make sure campaign options event handlers get their data. Fire on the EDT: subscribers include the
-                // open campaign's GUI, which refreshes its tables; on this worker thread that sorted them concurrently
-                // with the EDT and crashed the row sorters
-                EventDispatch.runAndWait(() -> MekHQ.triggerEvent(new OptionsChangedEvent(campaign)));
                 // endregion Progress 6
 
                 // region progress 7
                 setProgress(7);
 
-                unassignCrewFromUnsupportedUnits(campaign.getUnits());
-
-                // <50.10 compatibility handler
+                CampaignLoader.applyLoadFixes(campaign);
                 final Version campaignVersion = campaign.getVersion();
-                if (campaignVersion.isLowerThan(new Version("0.50.10"))) {
-                    new WarAndPeaceProcessor(campaign, true);
-                }
 
                 // Campaign upgrading
                 // This needs to be the final stage in Progress 7 as otherwise the display of any confirmation
@@ -541,11 +523,7 @@ public class DataLoadingDialog extends AbstractMHQDialogBasic implements Propert
             // region progress 8
             setProgress(8);
 
-            PartsStore partsStore = campaign.getPartsStore();
-            // Parts carry separate Inner Sphere and Clan tech dates; use the player force's perspective.
-            boolean isClanForce = campaign.getPlayerForce().isClanForce();
-            campaign.setPartsAlmanac(buildAlmanacPartsData(partsStore, isClanForce));
-            campaign.setUnitsAlmanac(buildAlmanacUnitsData());
+            CampaignLoader.buildAlmanacs(campaign);
 
             if (isNewCampaign) {
                 new WarAndPeaceProcessor(campaign, true);
@@ -672,17 +650,6 @@ public class DataLoadingDialog extends AbstractMHQDialogBasic implements Propert
             return false;
         }
 
-        /**
-         * Unassigns the crew from unsupported units in the given collection of units.
-         *
-         * <p>This method iterates through the provided {@link Collection} of {@link Unit} objects
-         * and checks if each unit's associated {@link Entity} is of an unsupported type.
-         *
-         * <p>If the entity is {@code null}, it is skipped. For unsupported unit types, the unit's
-         * crew is cleared using {@link Unit#clearCrew()}.</p>
-         *
-         * @param units The {@link Collection} of {@link Unit} instances to process. Must not be {@code null}.
-         */
         private static void showRarePersonnelDialog(Campaign campaign, boolean isCampaignStart) {
             if (!campaign.getPlayerForce().getHumanResources().getNewPersonnelMarket().getHasRarePersonnel()) {
                 return;
@@ -716,20 +683,6 @@ public class DataLoadingDialog extends AbstractMHQDialogBasic implements Propert
 
             if (dialog.getDialogChoice() == 2) {
                 campaign.getPlayerForce().getHumanResources().getNewPersonnelMarket().showPersonnelMarketDialog();
-            }
-        }
-
-        private void unassignCrewFromUnsupportedUnits(Collection<Unit> units) {
-            for (Unit unit : units) {
-                Entity entity = unit.getEntity();
-
-                if (entity == null) {
-                    continue;
-                }
-
-                if (isUnsupportedEntity(entity)) {
-                    unit.clearCrew();
-                }
             }
         }
 
