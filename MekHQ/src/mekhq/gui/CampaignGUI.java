@@ -149,6 +149,7 @@ import mekhq.gui.model.LocationFilterItem;
 import mekhq.gui.model.PartsTableModel;
 import mekhq.gui.preferences.TabOrderPreference;
 import mekhq.gui.roleplay.OracleConsole;
+import mekhq.gui.session.PresenceReporter;
 import mekhq.gui.session.SessionBanner;
 import mekhq.gui.view.AdvanceTimePanel;
 import mekhq.gui.view.CommandSummaryPanel;
@@ -413,11 +414,15 @@ public class CampaignGUI extends JPanel {
         setLayout(new BorderLayout());
 
         JPanel pnlHeader = new JPanel(new BorderLayout());
-        pnlHeader.add(new SessionBanner(getApplication().getSessionManager()), BorderLayout.PAGE_START);
+        pnlHeader.add(new SessionBanner(getApplication().getSessionManager(), this), BorderLayout.PAGE_START);
         pnlHeader.add(pnlTop, BorderLayout.CENTER);
 
         add(tabMain, BorderLayout.CENTER);
         add(pnlHeader, BorderLayout.PAGE_START);
+        if (getCampaign().isSessionCopy()) {
+            // A view-only copy of a GM's campaign: let the GM see which tab this player is on
+            PresenceReporter.attach(this, getApplication().getSessionManager());
+        }
         add(statusPanel, BorderLayout.PAGE_END);
 
         refreshWindowTitle();
@@ -784,6 +789,22 @@ public class CampaignGUI extends JPanel {
             return tab.tabType();
         }
         return null;
+    }
+
+    /**
+     * @return the types of the main tabs that are torn off into their own windows
+     */
+    public List<MHQTabType> getDetachedTabTypes() {
+        List<MHQTabType> detached = new ArrayList<>();
+        List<CampaignGuiTab> allTabs = List.of(commandCenterTab, toeTab, briefingRoomTab, stratConTab, navigationTab,
+              personnelTab, hangarTab, warehouseTab, repairBayTab, infirmaryTab, mekLabTab, financesTab);
+        for (CampaignGuiTab tab : allTabs) {
+            Window window = SwingUtilities.getWindowAncestor(tab);
+            if ((window != null) && (window != getFrame())) {
+                detached.add(tab.tabType());
+            }
+        }
+        return detached;
     }
 
     /**

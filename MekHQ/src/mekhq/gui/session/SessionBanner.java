@@ -38,21 +38,26 @@ import static mekhq.utilities.MHQInternationalization.getTextAt;
 import java.awt.Font;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JTabbedPane;
 import javax.swing.UIManager;
 
 import jakarta.annotation.Nullable;
 import megamek.client.ui.util.UIUtil;
+import mekhq.gui.CampaignGUI;
+import mekhq.gui.CampaignGuiTab;
 import mekhq.session.CampaignSessionHost;
 import mekhq.session.CampaignSessionManager;
 import mekhq.session.CampaignSessionManager.ClientState;
 import mekhq.session.ConnectedPlayer;
 import mekhq.session.JoinSettings;
+import mekhq.session.PresenceTracker;
 import mekhq.session.SessionMessage.HostState;
 import mekhq.session.SessionMessage.SnapshotReason;
 import mekhq.session.SessionMessage.Welcome;
@@ -73,8 +78,11 @@ public class SessionBanner extends JPanel {
     private static final double MILLIS_PER_SECOND = 1000.0;
 
     private final CampaignSessionManager sessionManager;
+    private final CampaignGUI gui;
     private final Runnable changeListener = this::refresh;
+    private boolean hasTabTooltips;
     private final JLabel lblStatus = new JLabel();
+    private final JButton btnPlayers = button("banner.host.players.button", "banner.host.players.button.tooltip");
     private final JButton btnSync = button("banner.host.sync", "banner.host.sync.tooltip");
     private final JButton btnStop = button("banner.host.stop", null);
     private final JButton btnRefresh = button("banner.client.refresh", "banner.client.refresh.tooltip");
@@ -85,9 +93,11 @@ public class SessionBanner extends JPanel {
 
     /**
      * @param sessionManager the session this banner shows
+     * @param gui            the campaign window the banner sits in
      */
-    public SessionBanner(CampaignSessionManager sessionManager) {
+    public SessionBanner(CampaignSessionManager sessionManager, CampaignGUI gui) {
         this.sessionManager = sessionManager;
+        this.gui = gui;
         setLayout(new BoxLayout(this, BoxLayout.X_AXIS));
         int padding = UIUtil.scaleForGUI(PADDING);
         setBorder(BorderFactory.createCompoundBorder(
@@ -97,10 +107,12 @@ public class SessionBanner extends JPanel {
 
         add(lblStatus);
         add(Box.createHorizontalGlue());
-        for (JButton button : List.of(btnSync, btnStop, btnRefresh, btnHold, btnRequest, btnReconnect, btnLeave)) {
+        for (JButton button : allButtons()) {
             add(Box.createHorizontalStrut(UIUtil.scaleForGUI(GAP)));
             add(button);
         }
+
+        btnPlayers.addActionListener(event -> new SessionPlayersDialog(gui, sessionManager).setVisible(true));
 
         btnSync.addActionListener(event -> sessionManager.syncNow(SnapshotReason.MANUAL));
         btnStop.addActionListener(event -> sessionManager.stopHosting());
@@ -110,6 +122,39 @@ public class SessionBanner extends JPanel {
         btnReconnect.addActionListener(event -> sessionManager.reconnect());
         btnLeave.addActionListener(event -> sessionManager.leave());
         refresh();
+    }
+
+    private List<JButton> allButtons() {
+        return List.of(btnPlayers, btnSync, btnStop, btnRefresh, btnHold, btnRequest, btnReconnect, btnLeave);
+    }
+
+    /**
+     * Puts the names of the players looking at each tab in that tab's tooltip, while hosting. Clears them again once
+     * the session stops.
+     */
+    private void showPlayersOnTabs() {
+        CampaignSessionHost host = sessionManager.getHost();
+        if ((host == null) && !hasTabTooltips) {
+            return;
+        }
+        Map<String, List<String>> playersByTab = (host == null)
+              ? Map.of()
+              : PresenceTracker.playersByTab(host.getPlayers());
+        JTabbedPane tabMain = gui.getTabMain();
+        if (tabMain == null) {
+            return;
+        }
+        for (int i = 0; i < tabMain.getTabCount(); i++) {
+            String tooltip = null;
+            if (tabMain.getComponentAt(i) instanceof CampaignGuiTab tab) {
+                List<String> names = playersByTab.get(tab.tabType().name());
+                if (names != null) {
+                    tooltip = getFormattedTextAt(RESOURCE_BUNDLE, "tab.playersHere", String.join(", ", names));
+                }
+            }
+            tabMain.setToolTipTextAt(i, tooltip);
+        }
+        hasTabTooltips = (host != null);
     }
 
     private static JButton button(String textKey, @Nullable String tooltipKey) {
@@ -137,9 +182,10 @@ public class SessionBanner extends JPanel {
     /** Rebuilds the text and shows the buttons that apply to the session's current state. */
     private void refresh() {
         SessionRole role = sessionManager.getRole();
-        for (JButton button : List.of(btnSync, btnStop, btnRefresh, btnHold, btnRequest, btnReconnect, btnLeave)) {
+        for (JButton button : allButtons()) {
             button.setVisible(false);
         }
+        showPlayersOnTabs();
         setVisible(role != SessionRole.LOCAL);
         if (role == SessionRole.HOST) {
             refreshAsHost();
@@ -161,7 +207,10 @@ public class SessionBanner extends JPanel {
 
         List<String> names = new ArrayList<>();
         for (ConnectedPlayer player : host.getPlayers()) {
-            names.add(player.name());
+            String tabName = PresenceLabels.tabName(player.tab());
+            names.add(tabName.isEmpty()
+                  ? player.name()
+                  : getFormattedTextAt(RESOURCE_BUNDLE, "banner.host.playerOnTab", player.name(), tabName));
         }
         parts.add(names.isEmpty()
               ? getTextAt(RESOURCE_BUNDLE, "banner.host.noPlayers")
@@ -177,6 +226,7 @@ public class SessionBanner extends JPanel {
             parts.add(getTextAt(RESOURCE_BUNDLE, "banner.host.slow"));
         }
         lblStatus.setText(String.join(SEPARATOR, parts));
+        btnPlayers.setVisible(true);
         btnSync.setVisible(true);
         btnStop.setVisible(true);
     }
