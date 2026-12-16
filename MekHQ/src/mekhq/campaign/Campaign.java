@@ -337,6 +337,9 @@ public class Campaign implements ITechManager {
     private boolean gmMode;
     private transient boolean overviewLoadingValue = true;
 
+    // Set on a view-only copy of a GM's campaign, received through a campaign session. Never saved.
+    private transient boolean sessionCopy;
+
     private Systems systemsInstance;
     private final Map<String, PlanetarySystem> planetarySystemOverrides = new LinkedHashMap<>();
     private final CampaignLocationManager locationManager = new CampaignLocationManager();
@@ -3566,6 +3569,11 @@ public class Campaign implements ITechManager {
      * @see CampaignNewDayManager#newDay()
      */
     public boolean newDay() {
+        if (sessionCopy) {
+            LOGGER.debug("[CampaignSession] Gate: a view-only copy cannot advance the day");
+            return false;
+        }
+
         if (newDayManager == null) {
             newDayManager = new CampaignNewDayManager(this);
         }
@@ -3962,6 +3970,23 @@ public class Campaign implements ITechManager {
 
     public boolean isGM() {
         return gmMode;
+    }
+
+    /**
+     * @return {@code true} if this is a view-only copy of a GM's campaign, received through a campaign session.
+     *       A copy cannot be saved and cannot advance the day.
+     */
+    public boolean isSessionCopy() {
+        return sessionCopy;
+    }
+
+    /**
+     * Marks this campaign as a view-only copy of a GM's campaign. The mark is never written to a save.
+     *
+     * @param sessionCopy {@code true} if this is a view-only copy
+     */
+    public void setSessionCopy(boolean sessionCopy) {
+        this.sessionCopy = sessionCopy;
     }
 
     public void setGMMode(boolean b) {

@@ -57,6 +57,7 @@ import mekhq.campaign.force.Formation;
 import mekhq.campaign.unit.Unit;
 import mekhq.gui.CampaignGUI;
 import mekhq.gui.utilities.StaticChecks;
+import mekhq.session.ViewOnlyMode;
 
 public class TOETransferHandler extends TransferHandler {
     private static final MMLogger LOGGER = MMLogger.create(TOETransferHandler.class);
@@ -142,6 +143,10 @@ public class TOETransferHandler extends TransferHandler {
     @Override
     public boolean canImport(TransferHandler.TransferSupport support) {
         if (!support.isDrop()) {
+            return false;
+        }
+        if (ViewOnlyMode.isActive()) {
+            // A view-only copy of a GM's campaign: nothing may be moved
             return false;
         }
         support.setShowDropLocation(true);
