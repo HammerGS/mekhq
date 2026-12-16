@@ -240,6 +240,13 @@ public final class TOETab extends CampaignGuiTab {
         return false;
     }
 
+    /**
+     * @return the tree showing the table of organization
+     */
+    public JTree getOrgTree() {
+        return orgTree;
+    }
+
     /** @return the display name of the highlighted node, for the dialog */
     private String highlightedName() {
         Object node = orgTree.getLastSelectedPathComponent();

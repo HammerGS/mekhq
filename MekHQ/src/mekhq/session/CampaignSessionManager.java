@@ -190,6 +190,9 @@ public final class CampaignSessionManager implements SessionHostListener {
     private int autoRefreshSecondsLeft = -1;
     private final Timer autoRefreshTimer;
     private String lastProblem = "";
+    private String lastTab = "";
+    private String lastSelection = "";
+    private List<String> lastDetachedTabs = List.of();
     // endregion Player state
 
     /**
@@ -728,14 +731,23 @@ public final class CampaignSessionManager implements SessionHostListener {
      * @param detachedTabs the names of tabs torn off into their own windows
      */
     public void sendPresence(String tab, String selection, List<String> detachedTabs) {
+        lastTab = tab;
+        lastSelection = selection;
+        lastDetachedTabs = List.copyOf(detachedTabs);
+        resendPresence();
+    }
+
+    /** Sends the last known tab and selection again, for example after reconnecting. */
+    private void resendPresence() {
         if ((client != null) && (clientState == ClientState.CONNECTED)) {
-            client.sendPresence(tab, selection, new ArrayList<>(detachedTabs), loadedSeq);
+            client.sendPresence(lastTab, lastSelection, new ArrayList<>(lastDetachedTabs), loadedSeq);
         }
     }
 
     private void handleWelcomed(Welcome hostWelcome) {
         welcome = hostWelcome;
         clientState = ClientState.CONNECTED;
+        resendPresence();
         fireChanged();
     }
 
