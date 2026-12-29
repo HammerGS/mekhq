@@ -178,6 +178,7 @@ import mekhq.campaign.universe.PlanetarySystemCampaignXmlIO;
 import mekhq.campaign.universe.factionStanding.FactionStandings;
 import mekhq.gui.dialog.MilestoneUpgradePathDialog;
 import mekhq.io.idReferenceClasses.PersonIdReference;
+import mekhq.session.SessionPrivacy;
 import mekhq.utilities.MHQXMLUtility;
 import org.apache.commons.lang3.StringUtils;
 import org.w3c.dom.DOMException;
@@ -2404,6 +2405,8 @@ public record CampaignXmlParser(InputStream is, MekHQ app) {
                     campaign.getPlayerForce().setHumanResources(humanResources);
                 } else if (nodeName.equalsIgnoreCase("roleplay")) {
                     campaign.setRoleplay(Roleplay.generateInstanceFromXML(workingNode));
+                } else if (nodeName.equalsIgnoreCase(SessionPrivacy.XML_TAG)) {
+                    campaign.setSessionPrivacy(SessionPrivacy.generateInstanceFromXML(workingNode));
                 } else if (nodeName.equalsIgnoreCase("trainingPresets")) {
                     campaign.setTrainingPresets(TrainingPresets.generateInstanceFromXML(workingNode,
                           campaign.getCampaignOptions()));

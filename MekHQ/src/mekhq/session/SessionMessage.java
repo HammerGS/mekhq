@@ -60,7 +60,9 @@ public sealed interface SessionMessage {
         SCENARIO_RESOLVED,
         MANUAL,
         TIMER,
-        REQUESTED
+        REQUESTED,
+        /** The GM changed what players may see. Players open this copy at once, with no Refresh click. */
+        PRIVACY
     }
 
     /** What the GM's MekHQ is doing, shown on the players' banner. */
@@ -123,11 +125,52 @@ public sealed interface SessionMessage {
      *
      * @param tab          the name of the main tab the player is on
      * @param selection    a short label for what is selected there, or empty
+     * @param selectionId  which item is selected, as made by {@link PresenceKeys}, so the GM's MekHQ can mark that
+     *                     row; empty if nothing is selected
      * @param detachedTabs the names of tabs the player has torn off into their own windows
      * @param snapshotSeq  the number of the copy the player is looking at
      */
-    record Presence(String tab, String selection, List<String> detachedTabs, long snapshotSeq)
+    record Presence(String tab, String selection, String selectionId, List<String> detachedTabs, long snapshotSeq)
           implements SessionMessage {}
+
+    /**
+     * Where the GM is looking, sent to every player. Only the host sends this; a player who sends it is dropped.
+     *
+     * @param tab         the name of the main tab the GM is on, or empty if not yet known
+     * @param selection   a short label for what the GM has selected there, or empty
+     * @param selectionId which item the GM has selected, as made by {@link PresenceKeys}, or empty
+     */
+    record GmPresence(String tab, String selection, String selectionId) implements SessionMessage {}
+
+    /**
+     * "Look here": someone points everyone else at what they have open. A player sends it to the host, which passes it
+     * on to the GM and the other players; the GM's goes to every player. The host fills in who sent it, so a player
+     * cannot pretend to be someone else.
+     *
+     * @param from        who sent it; ignored when a player sends it
+     * @param colorSlot   the sender's colour slot, or {@link #GM_COLOR_SLOT} for the GM; ignored when a player sends
+     *                    it
+     * @param tab         the name of the main tab to look at
+     * @param selection   a short label for the item to look at, or empty
+     * @param selectionId which item to look at, as made by {@link PresenceKeys}, or empty
+     * @param hasSpot     {@code true} if it points at a spot on the tab rather than an item
+     * @param spotX       how far across the tab the spot is, from 0 (left edge) to 1 (right edge)
+     * @param spotY       how far down the tab the spot is, from 0 (top) to 1 (bottom)
+     */
+    record LookHere(String from, int colorSlot, String tab, String selection, String selectionId, boolean hasSpot,
+          double spotX, double spotY) implements SessionMessage {
+        /** The colour slot that stands for the GM. */
+        public static final int GM_COLOR_SLOT = -1;
+
+        /**
+         * @param value a spot position as sent, which may be out of range or not a number
+         *
+         * @return the position kept between 0 and 1, or 0.5 if it was not a number
+         */
+        public static double clampSpot(double value) {
+            return Double.isNaN(value) ? 0.5 : Math.clamp(value, 0.0, 1.0);
+        }
+    }
 
     /**
      * A keep-alive.

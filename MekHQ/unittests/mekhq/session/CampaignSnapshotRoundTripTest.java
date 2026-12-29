@@ -45,6 +45,7 @@ import mekhq.campaign.Campaign;
 import mekhq.campaign.finances.CurrencyManager;
 import mekhq.campaign.finances.financialInstitutions.FinancialInstitutions;
 import mekhq.campaign.io.CampaignLoader;
+import mekhq.campaign.personnel.Person;
 import mekhq.campaign.personnel.SpecialAbility;
 import mekhq.campaign.personnel.medical.advancedMedical.InjuryTypes;
 import mekhq.campaign.personnel.ranks.Ranks;
@@ -53,6 +54,7 @@ import mekhq.campaign.unit.Unit;
 import mekhq.campaign.universe.Factions;
 import mekhq.campaign.universe.Systems;
 import mekhq.campaign.universe.eras.Eras;
+import mekhq.gui.enums.MHQTabType;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import testUtilities.parts.PartsScenario;
@@ -92,5 +94,31 @@ class CampaignSnapshotRoundTripTest {
         assertNotNull(copiedLocust, "the unit keeps its id in the copy");
         assertEquals(locust.getName(), copiedLocust.getName());
         assertEquals(original.getLocalDate(), copy.getLocalDate());
+    }
+
+    @Test
+    void aCopyWithHiddenDetailsStillLoads() throws Exception {
+        PartsScenario scenario = PartsScenario.create();
+        Unit locust = scenario.withUnit(UnitFixture.LOCUST_LCT_1V);
+        Campaign original = scenario.getCampaign();
+        Person npc = new Person("Hanse", "Davion", original);
+        npc.setBiography("Planned the Fourth Succession War");
+        original.importPerson(npc);
+        SessionPrivacy privacy = original.getSessionPrivacy();
+        privacy.setPersonHidden(npc.getId(), true);
+        privacy.setHideEnemyForces(true);
+        privacy.setTabHidden(MHQTabType.FINANCES, true);
+
+        byte[] edited = SessionCopyRedactor.redact(CampaignSnapshotWriter.writeUnzipped(original), privacy);
+        Campaign copy = CampaignLoader.loadFromStream(new ByteArrayInputStream(edited), mock(MekHQ.class));
+
+        assertNotNull(copy.getUnit(locust.getId()), "units are untouched");
+        Person copiedNpc = copy.getPlayerForce().getHumanResources().getPerson(npc.getId());
+        assertNotNull(copiedNpc, "a hidden person is still in the copy");
+        assertEquals("Hanse", copiedNpc.getGivenName());
+        String biography = copiedNpc.getBiography();
+        assertTrue((biography == null) || !biography.contains("Succession"), "the biography is not in the copy");
+        assertTrue(copy.getSessionPrivacy().isPersonHidden(npc.getId()), "the player's window knows who is hidden");
+        assertTrue(copy.getSessionPrivacy().isTabHidden(MHQTabType.FINANCES));
     }
 }

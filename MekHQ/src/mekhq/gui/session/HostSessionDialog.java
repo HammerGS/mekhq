@@ -63,6 +63,8 @@ import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogNotification;
 import mekhq.session.CampaignSessionManager;
 import mekhq.session.HostSettings;
 import mekhq.session.SessionLimits;
+import mekhq.session.SessionPreferences;
+import mekhq.session.SessionPreferences.HostChoices;
 import mekhq.session.SessionProtocolException;
 
 /**
@@ -80,19 +82,22 @@ public class HostSessionDialog extends JDialog {
     private static final int MAX_PORT = 65535;
     private static final int MAX_PLAYERS = 32;
 
-    // What the GM chose last time, kept while MekHQ runs
-    private static String lastGmName = "GM";
-    private static int lastPort = SessionLimits.DEFAULT_PORT;
+    private static final HostChoices DEFAULTS = new HostChoices("GM", SessionLimits.DEFAULT_PORT,
+          SessionLimits.DEFAULT_MAX_PLAYERS, DEFAULT_TIMER_MINUTES);
+
+    // The password is never saved to disk, so it is only kept while MekHQ runs
     private static String lastPassword = "";
-    private static int lastMaxPlayers = SessionLimits.DEFAULT_MAX_PLAYERS;
-    private static int lastTimerMinutes = DEFAULT_TIMER_MINUTES;
 
     private final Campaign campaign;
     private final CampaignSessionManager sessionManager;
-    private final JTextField txtGmName = new JTextField(lastGmName, FIELD_COLUMNS);
-    private final JSpinner spnPort = new JSpinner(new SpinnerNumberModel(lastPort, 1, MAX_PORT, 1));
+    // What the GM chose last time, saved with MekHQ's settings. Read before the fields below, which start from it.
+    private final HostChoices saved = SessionPreferences.loadHost(DEFAULTS);
+    private final JTextField txtGmName = new JTextField(saved.gmName(), FIELD_COLUMNS);
+    private final JSpinner spnPort = new JSpinner(new SpinnerNumberModel(Math.clamp(saved.port(), 1, MAX_PORT), 1,
+          MAX_PORT, 1));
     private final JTextField txtPassword = new JTextField(lastPassword, FIELD_COLUMNS);
-    private final JSpinner spnMaxPlayers = new JSpinner(new SpinnerNumberModel(lastMaxPlayers, 1, MAX_PLAYERS, 1));
+    private final JSpinner spnMaxPlayers = new JSpinner(new SpinnerNumberModel(
+          Math.clamp(saved.maxPlayers(), 1, MAX_PLAYERS), 1, MAX_PLAYERS, 1));
     private final JComboBox<String> cboTimer = new JComboBox<>();
 
     /**
@@ -113,7 +118,7 @@ public class HostSessionDialog extends JDialog {
         spnPort.setEditor(new JSpinner.NumberEditor(spnPort, "#"));
         for (int minutes : TIMER_CHOICES_MINUTES) {
             cboTimer.addItem(timerLabel(minutes));
-            if (minutes == lastTimerMinutes) {
+            if (minutes == saved.timerMinutes()) {
                 cboTimer.setSelectedIndex(cboTimer.getItemCount() - 1);
             }
         }
@@ -188,9 +193,22 @@ public class HostSessionDialog extends JDialog {
         }
     }
 
+    /**
+     * Starts hosting with the settings already in the fields, without showing the dialog. Used to host a campaign
+     * again after MekHQ restarts.
+     *
+     * @return {@code true} if hosting started; {@code false} if it did not, and the GM was told why
+     */
+    public boolean startNow() {
+        LOGGER.info("[CampaignSession] Hosting again with the saved settings");
+        startSession();
+        return sessionManager.isHosting();
+    }
+
     private void startSession() {
         String gmName = txtGmName.getText().strip();
         if (gmName.isEmpty()) {
+            LOGGER.info("[CampaignSession] Start Session clicked with no GM name; asking for one");
             new ImmersiveDialogNotification(campaign, getTextAt(RESOURCE_BUNDLE, "host.nameNeeded"), true);
             return;
         }
@@ -202,6 +220,9 @@ public class HostSessionDialog extends JDialog {
         HostSettings settings = new HostSettings(port, password, maxPlayers, gmName, campaign.getPlayerForce().getName(), version,
               version);
 
+        String passwordState = password.isEmpty() ? "none" : "set";
+        LOGGER.info("[CampaignSession] Start Session clicked: GM {}, port {}, up to {} players, timer {} min, "
+              + "password {}", gmName, port, maxPlayers, timerMinutes, passwordState);
         try {
             sessionManager.startHosting(settings, timerMinutes);
         } catch (SessionProtocolException exception) {
@@ -213,13 +234,18 @@ public class HostSessionDialog extends JDialog {
             new ImmersiveDialogNotification(campaign,
                   getFormattedTextAt(RESOURCE_BUNDLE, "host.portInUse", String.valueOf(port)), true);
             return;
+        } catch (RuntimeException exception) {
+            // Without this the error vanishes on the Swing thread and the GM sees nothing happen
+            LOGGER.error("[CampaignSession] Hosting failed to start", exception);
+            new ImmersiveDialogNotification(campaign,
+                  getFormattedTextAt(RESOURCE_BUNDLE, "host.failed", String.valueOf(exception.getMessage())), true);
+            return;
         }
+        LOGGER.info("[CampaignSession] Host dialog closing; hosting is {}",
+              sessionManager.isHosting() ? "running" : "NOT running");
 
-        lastGmName = gmName;
-        lastPort = port;
         lastPassword = password;
-        lastMaxPlayers = maxPlayers;
-        lastTimerMinutes = timerMinutes;
+        SessionPreferences.saveHost(new HostChoices(gmName, port, maxPlayers, timerMinutes));
         dispose();
     }
 }

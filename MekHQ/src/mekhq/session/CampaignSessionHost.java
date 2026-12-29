@@ -32,14 +32,17 @@
  */
 package mekhq.session;
 
+import java.awt.geom.Point2D;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -48,9 +51,11 @@ import java.util.concurrent.TimeUnit;
 import jakarta.annotation.Nullable;
 import megamek.logging.MMLogger;
 import mekhq.session.SessionMessage.Bye;
+import mekhq.session.SessionMessage.GmPresence;
 import mekhq.session.SessionMessage.Hello;
 import mekhq.session.SessionMessage.HostState;
 import mekhq.session.SessionMessage.HostStatus;
+import mekhq.session.SessionMessage.LookHere;
 import mekhq.session.SessionMessage.Ping;
 import mekhq.session.SessionMessage.Pong;
 import mekhq.session.SessionMessage.Presence;
@@ -79,11 +84,14 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
         private @Nullable String name;
         private String tab = "";
         private String selection = "";
+        private String selectionId = "";
+        private int colorSlot = -1;
         private List<String> detachedTabs = List.of();
         private long snapshotSeq;
         private long pingMillis = -1;
         private long lastPingSentMillis = System.currentTimeMillis();
         private long lastSnapshotRequestMillis;
+        private long lastLookHereMillis;
 
         private boolean hasJoined() {
             return name != null;
@@ -104,6 +112,8 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
     private final Executor callbackExecutor;
     private final Object lock = new Object();
     private final Map<SessionConnection, PlayerState> players = new LinkedHashMap<>();
+    /** Where the GM is looking, sent to each player as they join. Guarded by {@link #lock}. */
+    private GmPresence gmPresence = new GmPresence("", "", "");
     private @Nullable ServerSocket serverSocket;
     private @Nullable ScheduledExecutorService ticker;
     private @Nullable LatestSnapshot latestSnapshot;
@@ -142,8 +152,8 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
         Thread acceptor = new Thread(() -> acceptLoop(socket), "CampaignSession accept");
         acceptor.setDaemon(true);
         acceptor.start();
-        LOGGER.info("[CampaignSession] Hosting '{}' on port {} for up to {} players", settings.campaignName(),
-              socket.getLocalPort(), settings.maxPlayers());
+        LOGGER.info("[CampaignSession] Hosting '{}' on {} for up to {} players", settings.campaignName(),
+              socket.getLocalSocketAddress(), settings.maxPlayers());
     }
 
     /**
@@ -336,6 +346,7 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
                 }
             }
         }
+        LOGGER.info("[CampaignSession] No longer accepting players on port {}", socket.getLocalPort());
     }
 
     @Override
@@ -359,6 +370,7 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
             switch (message) {
                 case Presence presence -> handlePresence(connection, state, presence);
                 case SnapshotRequest ignored -> handleSnapshotRequest(state);
+                case LookHere lookHere -> handleLookHere(connection, state, lookHere);
                 case Ping ping -> connection.send(new Pong(ping.sentAtMillis()));
                 case Pong pong -> handlePong(connection, state, pong);
                 case Bye bye -> {
@@ -388,6 +400,7 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
         }
 
         state.name = name;
+        state.colorSlot = freeColorSlot();
         List<String> names = new ArrayList<>();
         for (PlayerState other : players.values()) {
             if (other.hasJoined()) {
@@ -396,6 +409,7 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
         }
         connection.send(new Welcome(settings.campaignName(), settings.gmName(), names));
         connection.send(new HostStatus(hostState));
+        connection.send(gmPresence);
         LOGGER.info("[CampaignSession] {} joined from {}", name, connection.getRemoteAddress());
         ConnectedPlayer joined = describe(connection, state);
         callbackExecutor.execute(() -> listener.playerJoined(joined));
@@ -437,6 +451,7 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
     private void handlePresence(SessionConnection connection, PlayerState state, Presence presence) {
         state.tab = clamp(presence.tab());
         state.selection = clamp(presence.selection());
+        state.selectionId = clamp(presence.selectionId());
         List<String> detached = new ArrayList<>();
         if (presence.detachedTabs() != null) {
             for (String tabName : presence.detachedTabs()) {
@@ -448,10 +463,38 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
         }
         state.detachedTabs = List.copyOf(detached);
         state.snapshotSeq = presence.snapshotSeq();
-        LOGGER.debug("[CampaignSession] {} is on '{}' selection '{}' copy {}", state.name, state.tab,
-              state.selection, state.snapshotSeq);
+        LOGGER.debug("[CampaignSession] {} is on '{}' selection '{}' ({}) copy {}", state.name, state.tab,
+              state.selection, state.selectionId, state.snapshotSeq);
         ConnectedPlayer changed = describe(connection, state);
         callbackExecutor.execute(() -> listener.presenceChanged(changed));
+    }
+
+    /** Must be called with {@link #lock} held. */
+    private void handleLookHere(SessionConnection sender, PlayerState state, LookHere sent) {
+        long now = System.currentTimeMillis();
+        long sinceLast = now - state.lastLookHereMillis;
+        if (sinceLast < SessionLimits.LOOK_HERE_GAP_MILLIS) {
+            LOGGER.debug("[CampaignSession] {} sent Look here again after {} ms, ignored", state.name, sinceLast);
+            return;
+        }
+        state.lastLookHereMillis = now;
+        // Who sent it comes from the connection, never from the message
+        LookHere relayed = new LookHere(state.name, state.colorSlot, clamp(sent.tab()), clamp(sent.selection()),
+              clamp(sent.selectionId()), sent.hasSpot(), LookHere.clampSpot(sent.spotX()),
+              LookHere.clampSpot(sent.spotY()));
+        List<SessionConnection> others = new ArrayList<>();
+        for (Map.Entry<SessionConnection, PlayerState> entry : players.entrySet()) {
+            if ((entry.getKey() != sender) && entry.getValue().hasJoined()) {
+                others.add(entry.getKey());
+            }
+        }
+        LOGGER.info("[CampaignSession] {} says look at '{}' selection '{}' ({}) spot {}, passing it to the GM and {} "
+              + "players", relayed.from(), relayed.tab(), relayed.selection(), relayed.selectionId(),
+              relayed.hasSpot() ? (relayed.spotX() + "," + relayed.spotY()) : "none", others.size());
+        for (SessionConnection connection : others) {
+            connection.send(relayed);
+        }
+        callbackExecutor.execute(() -> listener.lookHereReceived(relayed));
     }
 
     private void handleSnapshotRequest(PlayerState state) {
@@ -522,6 +565,84 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
         }
     }
 
+    /**
+     * Must be called with {@link #lock} held.
+     *
+     * @return the lowest colour slot no joined player is using
+     */
+    private int freeColorSlot() {
+        Set<Integer> used = new HashSet<>();
+        for (PlayerState other : players.values()) {
+            if (other.hasJoined()) {
+                used.add(other.colorSlot);
+            }
+        }
+        int slot = 0;
+        while (used.contains(slot)) {
+            slot++;
+        }
+        return slot;
+    }
+
+    /**
+     * Tells every player where the GM is looking. Players who join later are told when they join.
+     *
+     * @param tab         the name of the main tab the GM is on
+     * @param selection   a short label for what the GM has selected there, or empty
+     * @param selectionId which item the GM has selected, as made by {@link PresenceKeys}, or empty
+     */
+    public void publishGmPresence(String tab, String selection, String selectionId) {
+        GmPresence presence = new GmPresence(clamp(tab), clamp(selection), clamp(selectionId));
+        List<SessionConnection> joined = new ArrayList<>();
+        synchronized (lock) {
+            if (!running || presence.equals(gmPresence)) {
+                return;
+            }
+            gmPresence = presence;
+            for (Map.Entry<SessionConnection, PlayerState> entry : players.entrySet()) {
+                if (entry.getValue().hasJoined()) {
+                    joined.add(entry.getKey());
+                }
+            }
+        }
+        LOGGER.debug("[CampaignSession] GM is on '{}' selection '{}' ({}), telling {} players", presence.tab(),
+              presence.selection(), presence.selectionId(), joined.size());
+        for (SessionConnection connection : joined) {
+            connection.send(presence);
+        }
+    }
+
+    /**
+     * Sends the GM's "Look here" to every player.
+     *
+     * @param tab         the name of the main tab to look at
+     * @param selection   a short label for the item to look at, or empty
+     * @param selectionId which item to look at, as made by {@link PresenceKeys}, or empty
+     * @param spot        where on the tab to look, from 0 to 1 each way, or {@code null} to look at the item
+     */
+    public void publishLookHere(String tab, String selection, String selectionId, @Nullable Point2D.Double spot) {
+        LookHere lookHere = new LookHere(settings.gmName(), LookHere.GM_COLOR_SLOT, clamp(tab), clamp(selection),
+              clamp(selectionId), spot != null, (spot == null) ? 0 : LookHere.clampSpot(spot.x),
+              (spot == null) ? 0 : LookHere.clampSpot(spot.y));
+        List<SessionConnection> joined = new ArrayList<>();
+        synchronized (lock) {
+            if (!running) {
+                return;
+            }
+            for (Map.Entry<SessionConnection, PlayerState> entry : players.entrySet()) {
+                if (entry.getValue().hasJoined()) {
+                    joined.add(entry.getKey());
+                }
+            }
+        }
+        LOGGER.info("[CampaignSession] The GM says look at '{}' selection '{}' ({}) spot {}, telling {} players",
+              lookHere.tab(), lookHere.selection(), lookHere.selectionId(),
+              lookHere.hasSpot() ? (lookHere.spotX() + "," + lookHere.spotY()) : "none", joined.size());
+        for (SessionConnection connection : joined) {
+            connection.send(lookHere);
+        }
+    }
+
     /** Must be called with {@link #lock} held. */
     private @Nullable SessionConnection findConnection(String playerName) {
         for (Map.Entry<SessionConnection, PlayerState> entry : players.entrySet()) {
@@ -535,7 +656,8 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
 
     private static ConnectedPlayer describe(SessionConnection connection, PlayerState state) {
         return new ConnectedPlayer(state.name, connection.getRemoteAddress(), state.tab, state.selection,
-              state.detachedTabs, state.snapshotSeq, state.pingMillis, state.connectedAtMillis);
+              state.selectionId, state.detachedTabs, state.snapshotSeq, state.pingMillis, state.connectedAtMillis,
+              state.colorSlot);
     }
 
     private static String clamp(@Nullable String text) {

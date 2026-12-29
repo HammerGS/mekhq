@@ -58,6 +58,8 @@ import mekhq.MHQConstants;
 import mekhq.session.CampaignSessionManager;
 import mekhq.session.JoinSettings;
 import mekhq.session.SessionLimits;
+import mekhq.session.SessionPreferences;
+import mekhq.session.SessionPreferences.JoinChoices;
 
 /**
  * Asks a player for the GM's address, the session password and a name, then connects.
@@ -73,17 +75,18 @@ public class JoinSessionDialog extends JDialog {
     private static final int TEXT_WIDTH = 420;
     private static final int MAX_PORT = 65535;
 
-    // What the player typed last time, kept while MekHQ runs
-    private static String lastAddress = "";
-    private static int lastPort = SessionLimits.DEFAULT_PORT;
-    private static String lastName = "";
+    private static final JoinChoices DEFAULTS = new JoinChoices("", SessionLimits.DEFAULT_PORT, "");
 
     private final JFrame ownerFrame;
     private final CampaignSessionManager sessionManager;
-    private final JTextField txtAddress = new JTextField(lastAddress, FIELD_COLUMNS);
-    private final JSpinner spnPort = new JSpinner(new SpinnerNumberModel(lastPort, 1, MAX_PORT, 1));
+    // What the player typed last time, saved with MekHQ's settings. Read before the fields below, which start from
+    // it. The password is never saved.
+    private final JoinChoices saved = SessionPreferences.loadJoin(DEFAULTS);
+    private final JTextField txtAddress = new JTextField(saved.address(), FIELD_COLUMNS);
+    private final JSpinner spnPort = new JSpinner(new SpinnerNumberModel(Math.clamp(saved.port(), 1, MAX_PORT), 1,
+          MAX_PORT, 1));
     private final JPasswordField txtPassword = new JPasswordField(FIELD_COLUMNS);
-    private final JTextField txtName = new JTextField(lastName, FIELD_COLUMNS);
+    private final JTextField txtName = new JTextField(saved.name(), FIELD_COLUMNS);
 
     /**
      * @param frame          the window the player is joining from: the start screen or a campaign window
@@ -160,9 +163,7 @@ public class JoinSessionDialog extends JDialog {
         JoinSettings settings = new JoinSettings(address, port, new String(txtPassword.getPassword()), name, version,
               version);
 
-        lastAddress = address;
-        lastPort = port;
-        lastName = name;
+        SessionPreferences.saveJoin(new JoinChoices(address, port, name));
         dispose();
         sessionManager.join(settings, ownerFrame);
     }

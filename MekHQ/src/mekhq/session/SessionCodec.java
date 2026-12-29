@@ -50,8 +50,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import mekhq.session.SessionMessage.Bye;
+import mekhq.session.SessionMessage.GmPresence;
 import mekhq.session.SessionMessage.Hello;
 import mekhq.session.SessionMessage.HostStatus;
+import mekhq.session.SessionMessage.LookHere;
 import mekhq.session.SessionMessage.Ping;
 import mekhq.session.SessionMessage.Pong;
 import mekhq.session.SessionMessage.Presence;
@@ -87,6 +89,8 @@ public final class SessionCodec {
         SNAPSHOT_REQUEST(SnapshotRequest.class),
         HOST_STATUS(HostStatus.class),
         PRESENCE(Presence.class),
+        GM_PRESENCE(GmPresence.class),
+        LOOK_HERE(LookHere.class),
         PING(Ping.class),
         PONG(Pong.class),
         BYE(Bye.class);

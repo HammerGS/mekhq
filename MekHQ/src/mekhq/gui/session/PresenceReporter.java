@@ -40,10 +40,12 @@ import javax.swing.JTable;
 import javax.swing.JTree;
 import javax.swing.Timer;
 
+import jakarta.annotation.Nullable;
 import megamek.common.ui.DetachedTabInfo;
 import megamek.common.ui.EnhancedTabbedPane;
 import megamek.logging.MMLogger;
 import mekhq.campaign.force.Formation;
+import mekhq.campaign.parts.Part;
 import mekhq.campaign.personnel.Person;
 import mekhq.campaign.unit.Unit;
 import mekhq.gui.CampaignGUI;
@@ -51,15 +53,16 @@ import mekhq.gui.enums.MHQTabType;
 import mekhq.gui.model.PartsTableModel;
 import mekhq.gui.model.UnitTableModel;
 import mekhq.session.CampaignSessionManager;
+import mekhq.session.PresenceKeys;
 import mekhq.session.PresenceTracker;
 
 /**
- * Tells the GM where a player is looking: which tab, and what is selected on the Hangar, Personnel, Warehouse and
- * TO&amp;E tabs.
+ * Says where this window is looking: which tab, and what is selected on the Hangar, Personnel, Warehouse and TO&amp;E
+ * tabs. A player's window tells the GM; the GM's window tells every player. Outside a session nothing is sent.
  *
- * <p>It watches one campaign window and sends a short report a moment after the player stops clicking around, so
- * fast clicking sends one report rather than many. Only display text is sent; the GM's MekHQ shows it and does nothing
- * else with it.</p>
+ * <p>It watches one campaign window and reports a moment after the user stops clicking around, so fast clicking sends
+ * one report rather than many. Only display text and item keys are sent; the other side shows them and does nothing
+ * else with them.</p>
  */
 public final class PresenceReporter {
     private static final MMLogger LOGGER = MMLogger.create(PresenceReporter.class);
@@ -77,10 +80,9 @@ public final class PresenceReporter {
     }
 
     /**
-     * Starts reporting for a window showing a view-only copy. The first report goes out shortly after the window
-     * opens.
+     * Starts reporting for a campaign window. The first report goes out shortly after the window opens.
      *
-     * @param gui            the player's campaign window
+     * @param gui            the campaign window, the GM's or a player's
      * @param sessionManager sends the reports
      */
     public static void attach(CampaignGUI gui, CampaignSessionManager sessionManager) {
@@ -123,13 +125,14 @@ public final class PresenceReporter {
         MHQTabType tabType = gui.getSelectedTabType();
         String tab = (tabType == null) ? "" : tabType.name();
         String selection = PresenceTracker.cleanLabel(selectionOn(tabType));
+        String selectionId = selectionIdOn(tabType);
         List<String> detachedTabs = new ArrayList<>();
         for (MHQTabType detached : gui.getDetachedTabTypes()) {
             detachedTabs.add(detached.name());
         }
-        LOGGER.debug("[CampaignSession] Reporting tab '{}' selection '{}' detached {}", tab, selection,
-              detachedTabs);
-        sessionManager.sendPresence(tab, selection, detachedTabs);
+        LOGGER.debug("[CampaignSession] Reporting tab '{}' selection '{}' ({}) detached {}", tab, selection,
+              selectionId, detachedTabs);
+        sessionManager.sendPresence(tab, selection, selectionId, detachedTabs);
     }
 
     /**
@@ -148,6 +151,59 @@ public final class PresenceReporter {
             case TOE -> selectedOrganizationName();
             default -> "";
         };
+    }
+
+    /**
+     * @param tabType the selected tab, or {@code null}
+     *
+     * @return the key of the first selected item on that tab, or empty if nothing is selected there
+     */
+    private String selectionIdOn(@Nullable MHQTabType tabType) {
+        if (tabType == null) {
+            return "";
+        }
+        return switch (tabType) {
+            case HANGAR -> {
+                Unit unit = selectedUnit();
+                yield (unit == null) ? "" : PresenceKeys.unit(unit.getId());
+            }
+            case PERSONNEL -> {
+                List<Person> selected = gui.getPersonnelTab().getSelectedPersons();
+                boolean hasPerson = !selected.isEmpty() && (selected.getFirst() != null);
+                yield hasPerson ? PresenceKeys.person(selected.getFirst().getId()) : "";
+            }
+            case WAREHOUSE -> {
+                Part part = selectedPart();
+                yield (part == null) ? "" : PresenceKeys.part(part.getId());
+            }
+            case TOE -> {
+                JTree orgTree = gui.getTOETab().getOrgTree();
+                Object node = (orgTree == null) ? null : orgTree.getLastSelectedPathComponent();
+                if (node instanceof Unit unit) {
+                    yield PresenceKeys.unit(unit.getId());
+                }
+                yield (node instanceof Formation formation) ? PresenceKeys.formation(formation.getId()) : "";
+            }
+            default -> "";
+        };
+    }
+
+    private @Nullable Unit selectedUnit() {
+        JTable table = gui.getHangarTab().getUnitTable();
+        int row = (table == null) ? -1 : table.getSelectedRow();
+        if ((row < 0) || !(table.getModel() instanceof UnitTableModel model)) {
+            return null;
+        }
+        return model.getUnit(table.convertRowIndexToModel(row));
+    }
+
+    private @Nullable Part selectedPart() {
+        JTable table = gui.getWarehouseTab().getPartsTable();
+        int row = (table == null) ? -1 : table.getSelectedRow();
+        if ((row < 0) || !(table.getModel() instanceof PartsTableModel model)) {
+            return null;
+        }
+        return model.getPartAt(table.convertRowIndexToModel(row));
     }
 
     private String selectedUnitName() {

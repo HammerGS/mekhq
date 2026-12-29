@@ -154,6 +154,7 @@ import mekhq.gui.session.SessionBanner;
 import mekhq.gui.view.AdvanceTimePanel;
 import mekhq.gui.view.CommandSummaryPanel;
 import mekhq.gui.view.CurrentLocationPanel;
+import mekhq.session.CampaignSessionManager;
 
 /**
  * The application's main frame.
@@ -284,6 +285,13 @@ public class CampaignGUI extends JPanel {
             activateTab(mekLabTab);
         }
         activateTab(financesTab);
+        if (getCampaign().isSessionCopy()) {
+            removeTabsHiddenByGm();
+        }
+
+        // In a campaign session the GM sees which tab each player is on, and each player sees the GM's. The reporter
+        // sends nothing outside a session. It watches the tabs' tables, so it must come after the tabs are built.
+        PresenceReporter.attach(this, getApplication().getSessionManager());
     }
     // endregion Constructors
 
@@ -314,6 +322,13 @@ public class CampaignGUI extends JPanel {
 
     protected MekHQ getApplication() {
         return app;
+    }
+
+    /**
+     * @return the campaign session this window hosts or views, which is idle when there is none
+     */
+    public CampaignSessionManager getSessionManager() {
+        return app.getSessionManager();
     }
 
     public Campaign getCampaign() {
@@ -419,10 +434,6 @@ public class CampaignGUI extends JPanel {
 
         add(tabMain, BorderLayout.CENTER);
         add(pnlHeader, BorderLayout.PAGE_START);
-        if (getCampaign().isSessionCopy()) {
-            // A view-only copy of a GM's campaign: let the GM see which tab this player is on
-            PresenceReporter.attach(this, getApplication().getSessionManager());
-        }
         add(statusPanel, BorderLayout.PAGE_END);
 
         refreshWindowTitle();
@@ -884,6 +895,25 @@ public class CampaignGUI extends JPanel {
      */
     private void deactivateTab(CampaignGuiTab tab) {
         tabMain.remove(tab);
+    }
+
+    /**
+     * In a view-only copy of a GM's campaign, removes the tabs the GM keeps players out of.
+     */
+    private void removeTabsHiddenByGm() {
+        List<CampaignGuiTab> hiddenTabs = new ArrayList<>();
+        for (int i = 0; i < tabMain.getTabCount(); i++) {
+            CampaignGuiTab tab = (CampaignGuiTab) tabMain.getComponentAt(i);
+            if (getCampaign().getSessionPrivacy().isTabHidden(tab.tabType())) {
+                hiddenTabs.add(tab);
+            }
+        }
+        for (CampaignGuiTab tab : hiddenTabs) {
+            deactivateTab(tab);
+        }
+        if (!hiddenTabs.isEmpty()) {
+            logger.info("[CampaignSession] {} tabs hidden by the GM", hiddenTabs.size());
+        }
     }
 
     /**

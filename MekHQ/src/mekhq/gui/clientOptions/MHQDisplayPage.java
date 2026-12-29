@@ -55,6 +55,7 @@ import megamek.client.ui.settings.SettingsFormPanel;
 import megamek.client.ui.settings.SettingsLabel;
 import megamek.client.ui.settings.SettingsSpinner;
 import megamek.client.ui.util.UIUtil;
+import mekhq.MHQConstants;
 import mekhq.MekHQ;
 import mekhq.campaign.work.WorkTimeDisplay;
 import mekhq.gui.campaignOptions.CampaignOptionFlag;
@@ -81,6 +82,7 @@ class MHQDisplayPage extends MHQOptionsPage {
     private SettingsCheckBox chkShowWarriorsAlmanac;
     private SettingsCheckBox chkLockMainTabOrder;
     private SettingsCheckBox chkLockMainTabDetaching;
+    private SettingsCheckBox chkAllowMultiplayer;
 
     // Display - Record Logs (start expanded)
     private SettingsCheckBox chkDisplayPersonnelLog;
@@ -197,6 +199,8 @@ class MHQDisplayPage extends MHQOptionsPage {
               getMetadata(new Version(0, 51, 1)));
         chkLockMainTabDetaching = checkBox("chkLockMainTabDetaching", model.lockMainTabDetaching,
               getMetadata(new Version(0, 51, 1)));
+        chkAllowMultiplayer = checkBox("chkAllowMultiplayer", model.allowMultiplayer,
+              getMetadata(MHQConstants.VERSION));
         panel.addCheckBoxGrid(2,
               chkHideUnitFluff,
               chkUseAlternateStratConFogOfWar,
@@ -206,7 +210,8 @@ class MHQDisplayPage extends MHQOptionsPage {
               chkShowWarriorsAlmanac,
               chkExpandOptionSections,
               chkLockMainTabOrder,
-              chkLockMainTabDetaching);
+              chkLockMainTabDetaching,
+              chkAllowMultiplayer);
 
         return panel;
     }
@@ -459,6 +464,7 @@ class MHQDisplayPage extends MHQOptionsPage {
         model.showWarriorsAlmanac = chkShowWarriorsAlmanac.isSelected();
         model.lockMainTabOrder = chkLockMainTabOrder.isSelected();
         model.lockMainTabDetaching = chkLockMainTabDetaching.isSelected();
+        model.allowMultiplayer = chkAllowMultiplayer.isSelected();
 
         model.displayPersonnelLog = chkDisplayPersonnelLog.isSelected();
         model.displayScenarioLog = chkDisplayScenarioLog.isSelected();

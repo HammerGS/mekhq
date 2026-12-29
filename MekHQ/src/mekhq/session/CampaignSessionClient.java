@@ -32,6 +32,7 @@
  */
 package mekhq.session;
 
+import java.awt.geom.Point2D;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -44,8 +45,10 @@ import java.util.concurrent.TimeUnit;
 import jakarta.annotation.Nullable;
 import megamek.logging.MMLogger;
 import mekhq.session.SessionMessage.Bye;
+import mekhq.session.SessionMessage.GmPresence;
 import mekhq.session.SessionMessage.Hello;
 import mekhq.session.SessionMessage.HostStatus;
+import mekhq.session.SessionMessage.LookHere;
 import mekhq.session.SessionMessage.Ping;
 import mekhq.session.SessionMessage.Pong;
 import mekhq.session.SessionMessage.Presence;
@@ -92,10 +95,13 @@ public final class CampaignSessionClient implements SessionConnection.Handler {
      * @throws IOException if the host cannot be reached
      */
     public void connect() throws IOException {
+        InetSocketAddress target = new InetSocketAddress(settings.hostAddress(), settings.port());
+        LOGGER.info("[CampaignSession] Connecting to {} (resolved as {}), waiting up to {} ms",
+              settings.hostAddress(), target.isUnresolved() ? "UNRESOLVED" : target.getAddress().getHostAddress(),
+              SessionLimits.CONNECT_TIMEOUT_MILLIS);
         Socket socket = new Socket();
         try {
-            socket.connect(new InetSocketAddress(settings.hostAddress(), settings.port()),
-                  SessionLimits.CONNECT_TIMEOUT_MILLIS);
+            socket.connect(target, SessionLimits.CONNECT_TIMEOUT_MILLIS);
             socket.setTcpNoDelay(true);
         } catch (IOException exception) {
             socket.close();
@@ -116,8 +122,8 @@ public final class CampaignSessionClient implements SessionConnection.Handler {
         opened.start();
         opened.send(new Hello(settings.mekhqVersion(), settings.megamekVersion(), settings.password(),
               settings.playerName()));
-        LOGGER.info("[CampaignSession] Connected to {}:{} as {}", settings.hostAddress(), settings.port(),
-              settings.playerName());
+        LOGGER.info("[CampaignSession] Connected to {}:{} as {}; hello sent, waiting for the host's answer",
+              settings.hostAddress(), settings.port(), settings.playerName());
     }
 
     /**
@@ -141,11 +147,26 @@ public final class CampaignSessionClient implements SessionConnection.Handler {
      *
      * @param tab          the name of the main tab
      * @param selection    a short label for what is selected there, or empty
+     * @param selectionId  which item is selected, as made by {@link PresenceKeys}, or empty
      * @param detachedTabs the names of tabs torn off into their own windows
      * @param snapshotSeq  the number of the copy the player is looking at
      */
-    public void sendPresence(String tab, String selection, List<String> detachedTabs, long snapshotSeq) {
-        send(new Presence(tab, selection, detachedTabs, snapshotSeq));
+    public void sendPresence(String tab, String selection, String selectionId, List<String> detachedTabs,
+          long snapshotSeq) {
+        send(new Presence(tab, selection, selectionId, detachedTabs, snapshotSeq));
+    }
+
+    /**
+     * Sends "Look here" to the GM and the other players. The host drops pings that come too close together.
+     *
+     * @param tab         the name of the main tab to look at
+     * @param selection   a short label for the item to look at, or empty
+     * @param selectionId which item to look at, as made by {@link PresenceKeys}, or empty
+     * @param spot        where on the tab to look, from 0 to 1 each way, or {@code null} to look at the item
+     */
+    public void sendLookHere(String tab, String selection, String selectionId, @Nullable Point2D.Double spot) {
+        send(new LookHere("", LookHere.GM_COLOR_SLOT, tab, selection, selectionId, spot != null,
+              (spot == null) ? 0 : spot.x, (spot == null) ? 0 : spot.y));
     }
 
     /** Asks the host for a fresh campaign copy. The host ignores requests that come too close together. */
@@ -193,7 +214,21 @@ public final class CampaignSessionClient implements SessionConnection.Handler {
                 byte[] zippedSave = frame.payload();
                 callbackExecutor.execute(() -> listener.snapshotReceived(snapshot, zippedSave));
             }
-            case HostStatus status -> callbackExecutor.execute(() -> listener.hostStateChanged(status.state()));
+            case LookHere lookHere -> {
+                LOGGER.info("[CampaignSession] {} says look at '{}' selection '{}' ({}) spot {}", lookHere.from(),
+                      lookHere.tab(), lookHere.selection(), lookHere.selectionId(),
+                      lookHere.hasSpot() ? (lookHere.spotX() + "," + lookHere.spotY()) : "none");
+                callbackExecutor.execute(() -> listener.lookHereReceived(lookHere));
+            }
+            case GmPresence gmPresence -> {
+                LOGGER.debug("[CampaignSession] The GM is on '{}' selection '{}' ({})", gmPresence.tab(),
+                      gmPresence.selection(), gmPresence.selectionId());
+                callbackExecutor.execute(() -> listener.gmPresenceChanged(gmPresence));
+            }
+            case HostStatus status -> {
+                LOGGER.info("[CampaignSession] Host state is now {}", status.state());
+                callbackExecutor.execute(() -> listener.hostStateChanged(status.state()));
+            }
             case Ping ping -> source.send(new Pong(ping.sentAtMillis()));
             case Pong ignored -> LOGGER.trace("[CampaignSession] Pong from the host");
             case Bye bye -> {

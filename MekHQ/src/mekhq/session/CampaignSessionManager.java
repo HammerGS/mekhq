@@ -36,6 +36,7 @@ import static mekhq.utilities.MHQInternationalization.getFormattedTextAt;
 import static mekhq.utilities.MHQInternationalization.getTextAt;
 
 import java.awt.Rectangle;
+import java.awt.geom.Point2D;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -47,6 +48,7 @@ import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.Timer;
+import javax.xml.stream.XMLStreamException;
 
 import jakarta.annotation.Nullable;
 import megamek.common.event.MMEvent;
@@ -61,7 +63,9 @@ import mekhq.gui.CampaignGUI;
 import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogNotification;
 import mekhq.gui.dialog.DataLoadingDialog;
 import mekhq.gui.enums.MHQTabType;
+import mekhq.session.SessionMessage.GmPresence;
 import mekhq.session.SessionMessage.HostState;
+import mekhq.session.SessionMessage.LookHere;
 import mekhq.session.SessionMessage.Reject;
 import mekhq.session.SessionMessage.Snapshot;
 import mekhq.session.SessionMessage.SnapshotReason;
@@ -82,6 +86,10 @@ public final class CampaignSessionManager implements SessionHostListener {
 
     /** How long to wait after a new day or a resolved battle before sending a copy, so several in a row send one. */
     private static final int EVENT_SYNC_DELAY_MILLIS = 750;
+    /** How long a "Look here" stays on screen if nobody dismisses it. */
+    private static final int LOOK_HERE_SHOWN_MILLIS = 60_000;
+    // Longer than the presence report's delay, so a newly selected row is reported first
+    private static final int LOOK_HERE_FALLBACK_MILLIS = 900;
     /** How many seconds a player has to hold off the automatic refresh after the GM advances the day. */
     private static final int AUTO_REFRESH_SECONDS = 10;
     /** A sync slower than this is flagged to the GM as slow. */
@@ -148,6 +156,21 @@ public final class CampaignSessionManager implements SessionHostListener {
         }
 
         @Override
+        public void lookHereReceived(LookHere lookHere) {
+            if (isCurrent()) {
+                showLookHere(lookHere);
+            }
+        }
+
+        @Override
+        public void gmPresenceChanged(GmPresence presence) {
+            if (isCurrent()) {
+                gmPresence = presence;
+                fireChanged();
+            }
+        }
+
+        @Override
         public void disconnected(String reason) {
             if (isCurrent()) {
                 LOGGER.info("[CampaignSession] Connection ended: {}", reason);
@@ -178,6 +201,8 @@ public final class CampaignSessionManager implements SessionHostListener {
 
     // region Player state
     private ClientState clientState = ClientState.NONE;
+    /** The role and player state last written to the log, so each change is logged once. */
+    private String lastLoggedState = SessionRole.LOCAL + "/" + ClientState.NONE;
     private @Nullable CampaignSessionClient client;
     private @Nullable JoinSettings joinSettings;
     private @Nullable Welcome welcome;
@@ -192,6 +217,16 @@ public final class CampaignSessionManager implements SessionHostListener {
     private String lastProblem = "";
     private String lastTab = "";
     private String lastSelection = "";
+    private String lastSelectionId = "";
+    private @Nullable GmPresence gmPresence;
+    /** The last "Look here" received, until it is dismissed or goes stale. */
+    private @Nullable LookHere lookHere;
+    /** Counts the "Look here" pings received, so the window can tell a new one from the one it already showed. */
+    private long lookHereCount;
+    private final Timer lookHereExpiry;
+    /** A row was picked for "Look here" and is sent once this window reports it as selected. */
+    private boolean lookHereAfterReport;
+    private final Timer lookHereFallback;
     private List<String> lastDetachedTabs = List.of();
     // endregion Player state
 
@@ -203,6 +238,15 @@ public final class CampaignSessionManager implements SessionHostListener {
         eventSyncTimer = new Timer(EVENT_SYNC_DELAY_MILLIS, event -> syncNow(eventSyncReason));
         eventSyncTimer.setRepeats(false);
         autoRefreshTimer = new Timer(1000, event -> tickAutoRefresh());
+        lookHereExpiry = new Timer(LOOK_HERE_SHOWN_MILLIS, event -> dismissLookHere());
+        lookHereExpiry.setRepeats(false);
+        lookHereFallback = new Timer(LOOK_HERE_FALLBACK_MILLIS, event -> {
+            if (lookHereAfterReport) {
+                LOGGER.debug("[CampaignSession] Picked row was already selected; sending Look here as it stands");
+                sendLookHere();
+            }
+        });
+        lookHereFallback.setRepeats(false);
     }
 
     // region Shared
@@ -234,6 +278,11 @@ public final class CampaignSessionManager implements SessionHostListener {
     }
 
     private void fireChanged() {
+        String sessionState = getRole() + "/" + clientState;
+        if (!sessionState.equals(lastLoggedState)) {
+            LOGGER.info("[CampaignSession] Session state {} -> {}", lastLoggedState, sessionState);
+            lastLoggedState = sessionState;
+        }
         if (app.getCampaignController() != null) {
             app.getCampaignController().setSessionRole(getRole());
         }
@@ -250,8 +299,9 @@ public final class CampaignSessionManager implements SessionHostListener {
      */
     public void onCampaignActivating(Campaign campaign) {
         if (isHosting() && (campaign != hostedCampaign)) {
-            LOGGER.info("[CampaignSession] Another campaign is opening, so the session stops");
-            stopHosting();
+            // Opening another campaign ends this session on purpose, so it is not offered again on the next start
+            SessionPreferences.clearRehost();
+            stopHosting("another campaign is opening");
         }
         if (!campaign.isSessionCopy() && (clientState != ClientState.NONE)) {
             LOGGER.info("[CampaignSession] A normal campaign is opening, so this window leaves the session");
@@ -262,7 +312,7 @@ public final class CampaignSessionManager implements SessionHostListener {
     /** Stops hosting or leaves the session. Called when MekHQ closes or returns to the start screen. */
     public void shutdown() {
         if (isHosting()) {
-            stopHosting();
+            stopHosting("MekHQ is closing or going back to the start screen");
         }
         if (clientState != ClientState.NONE) {
             endClientSession();
@@ -311,12 +361,22 @@ public final class CampaignSessionManager implements SessionHostListener {
         if (campaign.isSessionCopy()) {
             throw new IllegalStateException("A view-only copy cannot be hosted");
         }
+        LOGGER.info("[CampaignSession] Starting to host '{}' (date {}) on port {}", settings.campaignName(),
+              campaign.getLocalDate(), settings.port());
         if (isHosting()) {
-            stopHosting();
+            stopHosting("hosting again with new settings");
         }
 
         long start = System.nanoTime();
-        byte[] rawSave = CampaignSnapshotWriter.writeUnzipped(campaign);
+        byte[] rawSave;
+        try {
+            rawSave = SessionCopyRedactor.redact(CampaignSnapshotWriter.writeUnzipped(campaign),
+                  campaign.getSessionPrivacy());
+        } catch (XMLStreamException exception) {
+            // Never send a copy that still holds what the GM hid
+            LOGGER.error("[CampaignSession] Could not remove the hidden parts from the first copy", exception);
+            throw new SessionProtocolException(getTextAt(RESOURCE_BUNDLE, "host.privacyFailed"), exception);
+        }
         long writeMillis = (System.nanoTime() - start) / 1_000_000;
         byte[] zippedSave = SessionCodec.gzip(rawSave);
         if ((rawSave.length > SessionLimits.MAX_UNZIPPED_BYTES)
@@ -327,11 +387,14 @@ public final class CampaignSessionManager implements SessionHostListener {
                   megabytes(rawSave.length), megabytes(SessionLimits.MAX_UNZIPPED_BYTES)));
         }
 
+        LOGGER.info("[CampaignSession] First copy written in {} ms: {} bytes, {} zipped; opening port {}", writeMillis,
+              rawSave.length, zippedSave.length, settings.port());
         CampaignSessionHost newHost = new CampaignSessionHost(settings, this, SwingUtilities::invokeLater);
         newHost.start();
         newHost.publishSnapshot(SnapshotReason.CONNECT, campaign.getLocalDate().toString(), zippedSave);
 
         host = newHost;
+        newHost.publishGmPresence(lastTab, lastSelection, lastSelectionId);
         hostedCampaign = campaign;
         timerMinutes = syncEveryMinutes;
         dirty = false;
@@ -341,14 +404,30 @@ public final class CampaignSessionManager implements SessionHostListener {
             syncTimer = new Timer(syncEveryMinutes * MILLIS_PER_MINUTE, event -> syncIfChanged());
             syncTimer.start();
         }
+        LOGGER.info("[CampaignSession] Hosting started; sync timer {}", (syncEveryMinutes > 0)
+              ? (syncEveryMinutes + " min") : "off");
+        // If MekHQ closes before the GM stops the session, the next start offers to host it again
+        SessionPreferences.saveRehost(settings.campaignName(), !settings.password().isEmpty());
         fireChanged();
     }
 
-    /** Stops hosting and disconnects every player. Safe to call when not hosting. */
+    /** Stops hosting because the GM asked to. Safe to call when not hosting. */
     public void stopHosting() {
+        SessionPreferences.clearRehost();
+        stopHosting("the GM stopped the session");
+    }
+
+    /**
+     * Stops hosting and disconnects every player. Safe to call when not hosting.
+     *
+     * @param reason why the session stops, for the log
+     */
+    public void stopHosting(String reason) {
         if (host == null) {
+            LOGGER.debug("[CampaignSession] Stop asked ({}) but not hosting", reason);
             return;
         }
+        LOGGER.info("[CampaignSession] Stopping the session: {}", reason);
         MekHQ.unregisterHandler(this);
         if (syncTimer != null) {
             syncTimer.stop();
@@ -359,6 +438,8 @@ public final class CampaignSessionManager implements SessionHostListener {
         host = null;
         hostedCampaign = null;
         queuedSyncReason = null;
+        lookHere = null;
+        lookHereExpiry.stop();
         fireChanged();
     }
 
@@ -412,7 +493,10 @@ public final class CampaignSessionManager implements SessionHostListener {
         }
         if (syncInProgress) {
             LOGGER.debug("[CampaignSession] Sync ({}) queued behind the one in progress", reason);
-            queuedSyncReason = reason;
+            // A privacy copy must still go out as one, so players open it at once; a later reason never replaces it
+            if (queuedSyncReason != SnapshotReason.PRIVACY) {
+                queuedSyncReason = reason;
+            }
             return;
         }
         syncInProgress = true;
@@ -421,11 +505,13 @@ public final class CampaignSessionManager implements SessionHostListener {
         byte[] rawSave = CampaignSnapshotWriter.writeUnzipped(campaign);
         long writeMillis = (System.nanoTime() - start) / 1_000_000;
         String campaignDate = campaign.getLocalDate().toString();
+        SessionPrivacy privacy = campaign.getSessionPrivacy().copy();
 
         new SwingWorker<byte[], Void>() {
             @Override
-            protected byte[] doInBackground() throws IOException {
-                return SessionCodec.gzip(rawSave);
+            protected byte[] doInBackground() throws IOException, XMLStreamException {
+                // If the hidden parts cannot be removed, nothing is sent
+                return SessionCodec.gzip(SessionCopyRedactor.redact(rawSave, privacy));
             }
 
             @Override
@@ -451,6 +537,19 @@ public final class CampaignSessionManager implements SessionHostListener {
                 }
             }
         }.execute();
+    }
+
+    /**
+     * Call after the GM changes what players may see. While hosting, a fresh copy goes out at once, so a newly hidden
+     * detail leaves the players' copy now rather than at the next sync.
+     */
+    public void privacyChanged() {
+        if (isHosting()) {
+            LOGGER.info("[CampaignSession] Player privacy changed; sending a fresh copy that players open at once");
+            syncNow(SnapshotReason.PRIVACY);
+        } else {
+            LOGGER.debug("[CampaignSession] Player privacy changed while not hosting; nothing to send");
+        }
     }
 
     private void syncIfChanged() {
@@ -535,6 +634,11 @@ public final class CampaignSessionManager implements SessionHostListener {
     @Override
     public void presenceChanged(ConnectedPlayer player) {
         fireChanged();
+    }
+
+    @Override
+    public void lookHereReceived(LookHere received) {
+        showLookHere(received);
     }
 
     @Override
@@ -649,12 +753,16 @@ public final class CampaignSessionManager implements SessionHostListener {
             LOGGER.warn("[CampaignSession] Join refused: this window is hosting a session");
             return;
         }
+        LOGGER.info("[CampaignSession] Joining {}:{} as {}", settings.hostAddress(), settings.port(),
+              settings.playerName());
         if (client != null) {
+            LOGGER.info("[CampaignSession] Dropping the earlier connection first");
             client.disconnect();
         }
         joinSettings = settings;
         ownerFrame = frame;
         welcome = null;
+        gmPresence = null;
         pendingCopy = null;
         lastProblem = "";
         clientState = ClientState.CONNECTING;
@@ -678,8 +786,9 @@ public final class CampaignSessionManager implements SessionHostListener {
                 } catch (InterruptedException exception) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException exception) {
-                    LOGGER.info("[CampaignSession] Could not reach {}:{}: {}", settings.hostAddress(),
-                          settings.port(), exception.getCause().getMessage());
+                    Throwable cause = exception.getCause();
+                    LOGGER.info("[CampaignSession] Could not reach {}:{}: {} ({})", settings.hostAddress(),
+                          settings.port(), cause.getMessage(), cause.getClass().getSimpleName());
                     if (client == newClient) {
                         connectionEnded();
                         showMessage(getFormattedTextAt(RESOURCE_BUNDLE, "join.unreachable", settings.hostAddress(),
@@ -724,23 +833,123 @@ public final class CampaignSessionManager implements SessionHostListener {
     }
 
     /**
-     * Tells the host where the player is looking. Does nothing when not connected.
+     * @return where the GM is looking, while this window is a player in a session; {@code null} if not known
+     */
+    public @Nullable GmPresence getGmPresence() {
+        return gmPresence;
+    }
+
+    /**
+     * Records where this window is looking, and passes it on: to the players while hosting, or to the GM while
+     * playing. Does nothing else outside a session.
      *
      * @param tab          the name of the main tab
      * @param selection    a short label for what is selected there, or empty
+     * @param selectionId  which item is selected, as made by {@link PresenceKeys}, or empty
      * @param detachedTabs the names of tabs torn off into their own windows
      */
-    public void sendPresence(String tab, String selection, List<String> detachedTabs) {
+    public void sendPresence(String tab, String selection, String selectionId, List<String> detachedTabs) {
         lastTab = tab;
         lastSelection = selection;
+        lastSelectionId = selectionId;
         lastDetachedTabs = List.copyOf(detachedTabs);
-        resendPresence();
+        if (isHosting()) {
+            host.publishGmPresence(tab, selection, selectionId);
+        } else {
+            resendPresence();
+        }
+        if (lookHereAfterReport) {
+            // The row picked for "Look here" is now reported as selected, so its name and key are current
+            LOGGER.debug("[CampaignSession] Look here: selection reported ({}), sending it", selectionId);
+            sendLookHere();
+        }
+    }
+
+    /**
+     * Sends "Look here" for whatever this window has open: from the GM to every player, or from a player to the GM
+     * and the other players. Does nothing outside a session, or before the window has said where it is.
+     */
+    public void sendLookHere() {
+        lookHereAfterReport = false;
+        lookHereFallback.stop();
+        if (lastTab.isEmpty()) {
+            LOGGER.debug("[CampaignSession] Look here pressed before this window reported its tab; nothing sent");
+            return;
+        }
+        sendLookHere(lastTab, lastSelection, lastSelectionId, null);
+    }
+
+    /**
+     * Sends "Look here" for the row just picked, once this window has reported it as selected. Picking a row selects
+     * it, and the report follows a moment later; if the row was already selected no report comes, so it is sent anyway
+     * after a short wait.
+     */
+    public void sendLookHereAfterReport() {
+        LOGGER.debug("[CampaignSession] Look here: row picked; sending once this window reports it selected");
+        lookHereAfterReport = true;
+        lookHereFallback.restart();
+    }
+
+    /**
+     * Sends "Look here" for a spot on a tab, for the others to see as a ring at the same place on their screens.
+     *
+     * @param tab  the name of the main tab
+     * @param spot where on the tab, from 0 to 1 each way
+     */
+    public void sendLookHereSpot(String tab, Point2D.Double spot) {
+        sendLookHere(tab, "", "", spot);
+    }
+
+    private void sendLookHere(String tab, String selection, String selectionId, @Nullable Point2D.Double spot) {
+        if (!isHosting() && ((client == null) || (clientState != ClientState.CONNECTED))) {
+            LOGGER.info("[CampaignSession] Look here not sent: not hosting and not connected (player state {})",
+                  clientState);
+            return;
+        }
+        if (isHosting()) {
+            host.publishLookHere(tab, selection, selectionId, spot);
+        } else if ((client != null) && (clientState == ClientState.CONNECTED)) {
+            LOGGER.info("[CampaignSession] Sending Look here for '{}' selection '{}' ({}) spot {}", tab, selection,
+                  selectionId, spot);
+            client.sendLookHere(tab, selection, selectionId, spot);
+        }
+    }
+
+    /**
+     * @return the last "Look here" received, or {@code null} if there is none, or it was dismissed or went stale
+     */
+    public @Nullable LookHere getLookHere() {
+        return lookHere;
+    }
+
+    /**
+     * @return how many "Look here" pings have arrived; goes up by one with each
+     */
+    public long getLookHereCount() {
+        return lookHereCount;
+    }
+
+    /** Stops showing the last "Look here". */
+    public void dismissLookHere() {
+        lookHereExpiry.stop();
+        if (lookHere != null) {
+            lookHere = null;
+            fireChanged();
+        }
+    }
+
+    private void showLookHere(LookHere received) {
+        lookHere = received;
+        lookHereCount++;
+        lookHereExpiry.restart();
+        fireChanged();
     }
 
     /** Sends the last known tab and selection again, for example after reconnecting. */
     private void resendPresence() {
         if ((client != null) && (clientState == ClientState.CONNECTED)) {
-            client.sendPresence(lastTab, lastSelection, new ArrayList<>(lastDetachedTabs), loadedSeq);
+            client.sendPresence(lastTab, lastSelection, lastSelectionId, new ArrayList<>(lastDetachedTabs),
+                  loadedSeq);
         }
     }
 
@@ -760,7 +969,10 @@ public final class CampaignSessionManager implements SessionHostListener {
     private void handleSnapshotReceived(Snapshot snapshot, byte[] zippedSave) {
         pendingCopy = new PendingCopy(snapshot, zippedSave);
         boolean hasOpenCopy = hasOpenCopy();
-        if (!hasOpenCopy || (snapshot.reason() == SnapshotReason.CONNECT)) {
+        // A privacy copy opens at once: the copy on screen may still show what the GM has just hidden
+        boolean opensAtOnce = (snapshot.reason() == SnapshotReason.CONNECT)
+              || (snapshot.reason() == SnapshotReason.PRIVACY);
+        if (!hasOpenCopy || opensAtOnce) {
             loadPendingCopy();
         } else if (snapshot.reason() == SnapshotReason.NEW_DAY) {
             autoRefreshSecondsLeft = AUTO_REFRESH_SECONDS;
@@ -779,6 +991,8 @@ public final class CampaignSessionManager implements SessionHostListener {
     /** The connection is gone. Keep the open copy, if there is one, and show that it is no longer live. */
     private void connectionEnded() {
         client = null;
+        gmPresence = null;
+        lookHere = null;
         stopAutoRefresh();
         pendingCopy = null;
         clientState = hasOpenCopy() ? ClientState.DISCONNECTED : ClientState.NONE;
@@ -795,6 +1009,8 @@ public final class CampaignSessionManager implements SessionHostListener {
         stopAutoRefresh();
         pendingCopy = null;
         welcome = null;
+        gmPresence = null;
+        lookHere = null;
         loadedSeq = 0;
         loadedDate = "";
         clientState = ClientState.NONE;
@@ -914,6 +1130,7 @@ public final class CampaignSessionManager implements SessionHostListener {
         app.activateCampaign(campaign);
         loadedSeq = copy.snapshot().snapshotSeq();
         loadedDate = copy.snapshot().campaignDate();
+        LOGGER.info("[CampaignSession] Copy {} (date {}) is open, view only", loadedSeq, loadedDate);
 
         CampaignGUI newGui = app.getCampaigngui();
         if (bounds != null) {
@@ -928,6 +1145,13 @@ public final class CampaignSessionManager implements SessionHostListener {
         }
         ownerFrame = newGui.getFrame();
         fireChanged();
+        PendingCopy next = pendingCopy;
+        if ((next != null) && (next.snapshot().reason() == SnapshotReason.PRIVACY)) {
+            // A privacy copy arrived while this one was loading; it must not wait for a Refresh click
+            LOGGER.info("[CampaignSession] Opening privacy copy {} that arrived during loading",
+                  next.snapshot().snapshotSeq());
+            loadPendingCopy();
+        }
     }
     // endregion Player
 

@@ -234,9 +234,40 @@ public class PersonViewPanel extends JScrollablePanel {
         this.gui = gui;
         if (person == null) {
             fillInfoEmpty();
+        } else if (campaign.isSessionCopy() && campaign.getSessionPrivacy().isPersonHidden(person.getId())) {
+            fillInfoHiddenByGm();
         } else {
             initComponents();
         }
+    }
+
+    /**
+     * Shows a player in a campaign session only who this person is. The GM has hidden the rest, and it is not in the
+     * player's copy of the campaign at all, so there is nothing more to show.
+     */
+    private void fillInfoHiddenByGm() {
+        setLayout(new GridBagLayout());
+        getAccessibleContext().setAccessibleName(person.getFullName());
+
+        GridBagConstraints portraitConstraints = new GridBagConstraints();
+        portraitConstraints.gridx = 0;
+        portraitConstraints.gridy = 0;
+        portraitConstraints.anchor = GridBagConstraints.NORTHWEST;
+        portraitConstraints.insets = new Insets(UIUtil.scaleForGUI(10), 0, 0, 0);
+        add(setPortrait(), portraitConstraints);
+
+        String text = "<html><b>" + person.getFullTitle() + "</b><br>" + person.getRoleDesc() + "<br><br><i>"
+                            + getTextAt("mekhq.resources.CampaignSession", "person.hiddenByGm") + "</i></html>";
+        JLabel lblHidden = new JLabel(text);
+        GridBagConstraints textConstraints = new GridBagConstraints();
+        textConstraints.gridx = 1;
+        textConstraints.gridy = 0;
+        textConstraints.weightx = 1.0;
+        textConstraints.weighty = 1.0;
+        textConstraints.anchor = GridBagConstraints.NORTHWEST;
+        int gap = UIUtil.scaleForGUI(10);
+        textConstraints.insets = new Insets(gap, gap, gap, gap);
+        add(lblHidden, textConstraints);
     }
 
     private void initComponents() {

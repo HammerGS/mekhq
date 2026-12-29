@@ -122,6 +122,7 @@ class MHQOptionsModel {
     boolean showWarriorsAlmanac;
     boolean lockMainTabOrder;
     boolean lockMainTabDetaching;
+    boolean allowMultiplayer;
     // endregion Display - General
 
     // region Display - Record Logs
@@ -245,6 +246,7 @@ class MHQOptionsModel {
         showWarriorsAlmanac = options.getShowWarriorsAlmanac();
         lockMainTabOrder = options.getLockMainTabOrder();
         lockMainTabDetaching = options.getLockMainTabDetaching();
+        allowMultiplayer = options.getAllowMultiplayer();
 
         // Display - Record Logs
         displayPersonnelLog = options.getDisplayPersonnelLog();
@@ -447,6 +449,7 @@ class MHQOptionsModel {
         options.setShowWarriorsAlmanac(showWarriorsAlmanac);
         options.setLockMainTabOrder(lockMainTabOrder);
         options.setLockMainTabDetaching(lockMainTabDetaching);
+        options.setAllowMultiplayer(allowMultiplayer);
 
         options.setDisplayPersonnelLog(displayPersonnelLog);
         options.setDisplayScenarioLog(displayScenarioLog);

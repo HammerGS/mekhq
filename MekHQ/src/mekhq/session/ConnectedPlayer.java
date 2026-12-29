@@ -41,10 +41,13 @@ import java.util.List;
  * @param address           the address the player connected from
  * @param tab               the name of the main tab the player is on, or empty if not yet known
  * @param selection         a short label for what the player has selected there, or empty
+ * @param selectionId       which item the player has selected, as made by {@link PresenceKeys}; empty if none
  * @param detachedTabs      the names of tabs the player has torn off into their own windows
  * @param snapshotSeq       the number of the campaign copy the player is looking at; 0 if none yet
  * @param pingMillis        the last measured round trip to the player in milliseconds; -1 if not yet measured
  * @param connectedAtMillis when the player joined, by the host's clock
+ * @param colorSlot         the player's colour on the GM's screen, as a slot number: the lowest slot no other player
+ *                          had when this player joined, so colours stay put while players come and go
  */
-public record ConnectedPlayer(String name, String address, String tab, String selection, List<String> detachedTabs,
-      long snapshotSeq, long pingMillis, long connectedAtMillis) {}
+public record ConnectedPlayer(String name, String address, String tab, String selection, String selectionId,
+      List<String> detachedTabs, long snapshotSeq, long pingMillis, long connectedAtMillis, int colorSlot) {}

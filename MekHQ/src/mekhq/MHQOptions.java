@@ -173,6 +173,18 @@ public final class MHQOptions extends SuiteOptions {
         userPreferences.node(MHQConstants.DISPLAY_NODE).putBoolean(MHQConstants.LOCK_MAIN_TAB_DETACHING, value);
     }
 
+    /**
+     * @return {@code true} if the campaign session controls (host, join, player privacy) are shown. Off by default, so
+     *       players who never play together never see them.
+     */
+    public boolean getAllowMultiplayer() {
+        return userPreferences.node(MHQConstants.DISPLAY_NODE).getBoolean(MHQConstants.ALLOW_MULTIPLAYER, false);
+    }
+
+    public void setAllowMultiplayer(final boolean value) {
+        userPreferences.node(MHQConstants.DISPLAY_NODE).putBoolean(MHQConstants.ALLOW_MULTIPLAYER, value);
+    }
+
     // region Personnel Record Logs
     public boolean getDisplayPersonnelLog() {
         return userPreferences.node(MHQConstants.DISPLAY_NODE).getBoolean(MHQConstants.DISPLAY_PERSONNEL_LOG, false);

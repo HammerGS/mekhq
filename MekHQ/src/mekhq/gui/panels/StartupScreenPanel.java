@@ -80,6 +80,8 @@ import mekhq.gui.dialog.MHQOptionsTreeDialog;
 import mekhq.gui.dialog.NewPlayerQuickstartDialog;
 import mekhq.gui.dialog.StoryArcSelectionDialog;
 import mekhq.gui.session.JoinSessionDialog;
+import mekhq.gui.session.RehostOffer;
+import mekhq.session.SessionPreferences.Rehost;
 import mekhq.utilities.MHQInternationalization;
 
 public class StartupScreenPanel extends AbstractMHQPanel {
@@ -231,7 +233,12 @@ public class StartupScreenPanel extends AbstractMHQPanel {
         MegaMekButton btnMHQOptions = new MegaMekButton(resources.getString("MHQOptions.text"),
               UIComponents.MainMenuButton.getComp(),
               true);
-        btnMHQOptions.addActionListener(evt -> new MHQOptionsTreeDialog(getFrame()).setVisible(true));
+        // Join a Session shows only once Allow Multiplayer MekHQ is on, so check again after the options close
+        btnJoinSession.setVisible(MekHQ.getMHQOptions().getAllowMultiplayer());
+        btnMHQOptions.addActionListener(evt -> {
+            new MHQOptionsTreeDialog(getFrame()).setVisible(true);
+            btnJoinSession.setVisible(MekHQ.getMHQOptions().getAllowMultiplayer());
+        });
 
         MegaMekButton btnQuit = new MegaMekButton(resources.getString("Quit.text"),
               UIComponents.MainMenuButton.getComp(),
@@ -355,6 +362,7 @@ public class StartupScreenPanel extends AbstractMHQPanel {
                     LOGGER.error(ex, "Unable to find the last campaign save in {}", campaignsDirectory);
                 }
                 btnLoadLastCampaign.setEnabled(lastSaveFile != null);
+                RehostOffer.offer(getFrame(), StartupScreenPanel.this::startCampaignAndHost);
             }
         }.execute();
     }
@@ -369,6 +377,22 @@ public class StartupScreenPanel extends AbstractMHQPanel {
         getFrame().setVisible(false); // hide StartupScreen
         new DataLoadingDialog(getFrame(), app, file, false,
               campaign -> onCampaignLoaded(campaign, storyArcStub)).setVisible(true);
+    }
+
+    /**
+     * Loads a campaign that was being hosted when MekHQ closed, then hosts it again.
+     *
+     * @param file   the campaign's newest save
+     * @param rehost what was hosted last time
+     */
+    private void startCampaignAndHost(final File file, final Rehost rehost) {
+        getFrame().setVisible(false); // hide StartupScreen
+        new DataLoadingDialog(getFrame(), app, file, false, campaign -> {
+            onCampaignLoaded(campaign, null);
+            if (campaign != null) {
+                RehostOffer.hostAgain(app, rehost);
+            }
+        }).setVisible(true);
     }
 
     /**

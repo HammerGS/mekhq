@@ -182,6 +182,7 @@ import mekhq.gui.roleplay.OracleConsole;
 import mekhq.gui.utilities.JMenuHelpers;
 import mekhq.gui.utilities.MultiLineTooltip;
 import mekhq.gui.utilities.StaticChecks;
+import mekhq.session.SessionPrivacy;
 
 public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
     private static final MMLogger LOGGER = MMLogger.create(PersonnelTableMouseAdapter.class);
@@ -2076,6 +2077,43 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
         return selected;
     }
 
+    /**
+     * Adds the campaign session choice that keeps the selected people's details from players. It is offered while the
+     * GM is hosting, or once anyone is already hidden, so it never clutters the menu of a campaign that does not use
+     * sessions. A view-only copy never offers it.
+     *
+     * @param popup    the menu being built
+     * @param selected the selected people
+     */
+    private void addHideFromPlayersItem(JPopupMenu popup, Person[] selected) {
+        Campaign campaign = getCampaign();
+        SessionPrivacy privacy = campaign.getSessionPrivacy();
+        boolean isHosting = gui.getSessionManager().isHosting();
+        if (campaign.isSessionCopy() || (!isHosting && privacy.getHiddenPeople().isEmpty())) {
+            return;
+        }
+        boolean allHidden = true;
+        for (Person person : selected) {
+            if (!privacy.isPersonHidden(person.getId())) {
+                allHidden = false;
+                break;
+            }
+        }
+        JCheckBoxMenuItem hideItem = new JCheckBoxMenuItem(getTextAt("mekhq.resources.CampaignSession",
+              "personnel.hideFromPlayers"), allHidden);
+        hideItem.setToolTipText(getTextAt("mekhq.resources.CampaignSession", "personnel.hideFromPlayers.tooltip"));
+        hideItem.addActionListener(event -> {
+            boolean hide = hideItem.isSelected();
+            for (Person person : selected) {
+                privacy.setPersonHidden(person.getId(), hide);
+            }
+            LOGGER.info("[CampaignSession] {} people {} from players", selected.length, hide ? "hidden" : "shown");
+            gui.getSessionManager().privacyChanged();
+        });
+        popup.addSeparator();
+        popup.add(hideItem);
+    }
+
     @Override
     protected Optional<JPopupMenu> createPopupMenu() {
         if (personnelTable.getSelectedRowCount() == 0) {
@@ -3708,6 +3746,8 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
 
         popup.add(roleplayMenu);
         // endregion Roleplay Menu
+
+        addHideFromPlayersItem(popup, selected);
 
         // region GM Menu
         if (getCampaign().isGM()) {

@@ -257,6 +257,7 @@ import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogSimple;
 import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogWidth;
 import mekhq.gui.dialog.factionStanding.factionJudgment.FactionJudgmentDialog;
 import mekhq.service.IAutosaveService;
+import mekhq.session.SessionPrivacy;
 import mekhq.utilities.MHQXMLUtility;
 import mekhq.utilities.ReportingUtilities;
 
@@ -353,6 +354,7 @@ public class Campaign implements ITechManager {
     private CampaignOptions campaignOptions;
     private RandomSkillPreferences randomSkillPreferences = new RandomSkillPreferences();
     private Roleplay roleplay = new Roleplay();
+    private SessionPrivacy sessionPrivacy = new SessionPrivacy();
     private TrainingPresets trainingPresets = new TrainingPresets();
     private CampaignGUI gui;
 
@@ -3989,6 +3991,20 @@ public class Campaign implements ITechManager {
         this.sessionCopy = sessionCopy;
     }
 
+    /**
+     * @return what the GM keeps from players in a campaign session; never {@code null}
+     */
+    public SessionPrivacy getSessionPrivacy() {
+        return sessionPrivacy;
+    }
+
+    /**
+     * @param sessionPrivacy what the GM keeps from players in a campaign session
+     */
+    public void setSessionPrivacy(SessionPrivacy sessionPrivacy) {
+        this.sessionPrivacy = sessionPrivacy;
+    }
+
     public void setGMMode(boolean b) {
         this.gmMode = b;
         MekHQ.triggerEvent(new GMModeEvent(b));
@@ -4358,6 +4374,8 @@ public class Campaign implements ITechManager {
         getPlayerForce().getHumanResources().writeToXML(writer, indent, this);
 
         roleplay.writeToXML(writer, indent);
+
+        sessionPrivacy.writeToXML(writer, indent);
 
         trainingPresets.writeToXML(writer, indent);
 

@@ -32,6 +32,8 @@
  */
 package mekhq.session;
 
+import mekhq.session.SessionMessage.LookHere;
+
 /**
  * Hears what happens in a session the GM is hosting. Every method is called through the executor given to
  * {@link CampaignSessionHost}, which in MekHQ is the Swing thread.
@@ -65,4 +67,11 @@ public interface SessionHostListener {
      * @param playerName the player's name
      */
     void snapshotRequested(String playerName);
+
+    /**
+     * A player sent "Look here".
+     *
+     * @param lookHere what to look at, and who sent it
+     */
+    default void lookHereReceived(LookHere lookHere) {}
 }

@@ -82,6 +82,7 @@ public final class MHQConstants extends SuiteConstants {
     public static final String SHOW_WARRIORS_ALMANAC = "showWarriorsAlmanac";
     public static final String LOCK_MAIN_TAB_ORDER = "lockMainTabOrder";
     public static final String LOCK_MAIN_TAB_DETACHING = "lockMainTabDetaching";
+    public static final String ALLOW_MULTIPLAYER = "allowMultiplayer";
 
     // Personnel record logs - controls whether each personnel record section starts expanded
     public static final String DISPLAY_PERSONNEL_LOG = "displayPersonnelLog";

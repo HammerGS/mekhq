@@ -32,7 +32,9 @@
  */
 package mekhq.session;
 
+import mekhq.session.SessionMessage.GmPresence;
 import mekhq.session.SessionMessage.HostState;
+import mekhq.session.SessionMessage.LookHere;
 import mekhq.session.SessionMessage.Reject;
 import mekhq.session.SessionMessage.Snapshot;
 import mekhq.session.SessionMessage.Welcome;
@@ -70,6 +72,20 @@ public interface SessionClientListener {
      * @param state what it is doing now
      */
     void hostStateChanged(HostState state);
+
+    /**
+     * The GM looked somewhere else.
+     *
+     * @param presence where the GM is looking now
+     */
+    default void gmPresenceChanged(GmPresence presence) {}
+
+    /**
+     * The GM or another player sent "Look here".
+     *
+     * @param lookHere what to look at, and who sent it
+     */
+    default void lookHereReceived(LookHere lookHere) {}
 
     /**
      * The connection closed, for any reason. Called once, after any {@link #rejected} call.

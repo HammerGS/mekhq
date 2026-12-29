@@ -44,7 +44,7 @@ import org.junit.jupiter.api.Test;
 class PresenceTrackerTest {
 
     private static ConnectedPlayer player(String name, String tab, List<String> detachedTabs, long snapshotSeq) {
-        return new ConnectedPlayer(name, "127.0.0.1", tab, "", detachedTabs, snapshotSeq, 10, 0);
+        return new ConnectedPlayer(name, "127.0.0.1", tab, "", "", detachedTabs, snapshotSeq, 10, 0, 0);
     }
 
     @Test

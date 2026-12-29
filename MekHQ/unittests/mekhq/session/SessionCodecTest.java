@@ -91,7 +91,7 @@ class SessionCodecTest {
               new Snapshot(7, "3052-04-14", SnapshotReason.NEW_DAY),
               new SnapshotRequest(),
               new HostStatus(HostState.ADVANCING_DAY),
-              new Presence("WAREHOUSE", "Medium Laser", List.of("HANGAR"), 7),
+              new Presence("WAREHOUSE", "Medium Laser", "part:12", List.of("HANGAR"), 7),
               new Ping(123456789L),
               new Pong(123456789L),
               new Bye("done"));

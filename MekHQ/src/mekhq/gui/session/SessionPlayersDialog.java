@@ -36,6 +36,8 @@ import static mekhq.utilities.MHQInternationalization.getFormattedTextAt;
 import static mekhq.utilities.MHQInternationalization.getTextAt;
 
 import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Component;
 import java.awt.FlowLayout;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
@@ -49,6 +51,7 @@ import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.ListSelectionModel;
 import javax.swing.table.AbstractTableModel;
+import javax.swing.table.DefaultTableCellRenderer;
 
 import megamek.client.ui.util.UIUtil;
 import megamek.logging.MMLogger;
@@ -100,6 +103,17 @@ public class SessionPlayersDialog extends JDialog {
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.setRowHeight(UIUtil.scaleForGUI(22));
         table.getSelectionModel().addListSelectionListener(event -> updateButtons());
+        table.getColumnModel().getColumn(COLUMN_NAME).setCellRenderer(new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable cellTable, Object value, boolean isSelected,
+                  boolean hasFocus, int row, int column) {
+                super.getTableCellRendererComponent(cellTable, value, isSelected, hasFocus, row, column);
+                // Each player's dot matches the dots on the GM's tabs and the stripe on their selected row
+                Color color = PlayerColors.colorFor(model.playerAt(cellTable.convertRowIndexToModel(row)).colorSlot());
+                setIcon(PlayerColors.dots(List.of(color)));
+                return this;
+            }
+        });
         table.addMouseListener(new MouseAdapter() {
             @Override
             public void mouseClicked(MouseEvent event) {

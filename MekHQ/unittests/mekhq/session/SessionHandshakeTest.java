@@ -35,10 +35,12 @@ package mekhq.session;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.geom.Point2D;
 import java.io.IOException;
 import java.net.Socket;
 import java.util.ArrayList;
@@ -47,8 +49,10 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
+import mekhq.session.SessionMessage.GmPresence;
 import mekhq.session.SessionMessage.Hello;
 import mekhq.session.SessionMessage.HostState;
+import mekhq.session.SessionMessage.LookHere;
 import mekhq.session.SessionMessage.Reject;
 import mekhq.session.SessionMessage.RejectReason;
 import mekhq.session.SessionMessage.Snapshot;
@@ -66,6 +70,8 @@ class SessionHandshakeTest {
     private static final String VERSION = "0.51.01";
     private static final String PASSWORD = "hunter2";
     private static final long WAIT_SECONDS = 10;
+    /** How long to wait to be fairly sure a message is not coming. */
+    private static final long QUIET_MILLIS = 500;
 
     /** Records what the host reports, so a test can wait for it. */
     private static final class HostEvents implements SessionHostListener {
@@ -73,6 +79,12 @@ class SessionHandshakeTest {
         private final BlockingQueue<String> left = new LinkedBlockingQueue<>();
         private final BlockingQueue<ConnectedPlayer> presence = new LinkedBlockingQueue<>();
         private final BlockingQueue<String> snapshotRequests = new LinkedBlockingQueue<>();
+        private final BlockingQueue<LookHere> lookHeres = new LinkedBlockingQueue<>();
+
+        @Override
+        public void lookHereReceived(LookHere lookHere) {
+            lookHeres.add(lookHere);
+        }
 
         @Override
         public void playerJoined(ConnectedPlayer player) {
@@ -103,6 +115,18 @@ class SessionHandshakeTest {
         private final BlockingQueue<byte[]> payloads = new LinkedBlockingQueue<>();
         private final BlockingQueue<HostState> hostStates = new LinkedBlockingQueue<>();
         private final BlockingQueue<String> disconnects = new LinkedBlockingQueue<>();
+        private final BlockingQueue<GmPresence> gmPresences = new LinkedBlockingQueue<>();
+        private final BlockingQueue<LookHere> lookHeres = new LinkedBlockingQueue<>();
+
+        @Override
+        public void lookHereReceived(LookHere lookHere) {
+            lookHeres.add(lookHere);
+        }
+
+        @Override
+        public void gmPresenceChanged(GmPresence presence) {
+            gmPresences.add(presence);
+        }
 
         @Override
         public void welcomed(Welcome welcome) {
@@ -263,14 +287,152 @@ class SessionHandshakeTest {
         ClientEvents alice = join("Alice", PASSWORD, VERSION);
         await(alice.welcomes);
 
-        clients.get(0).sendPresence("WAREHOUSE", "Medium Laser", List.of("HANGAR"), 3);
+        clients.get(0).sendPresence("WAREHOUSE", "Medium Laser", "part:12", List.of("HANGAR"), 3);
 
         ConnectedPlayer seen = await(hostEvents.presence);
         assertEquals("Alice", seen.name());
         assertEquals("WAREHOUSE", seen.tab());
         assertEquals("Medium Laser", seen.selection());
+        assertEquals("part:12", seen.selectionId());
         assertEquals(List.of("HANGAR"), seen.detachedTabs());
         assertEquals(3, seen.snapshotSeq());
+    }
+
+    @Test
+    void playersAreToldWhereTheGmIsLookingIncludingPlayersWhoJoinLater() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+        assertEquals("", await(alice.gmPresences).tab(), "before the GM reports, the GM's place is unknown");
+
+        host.publishGmPresence("HANGAR", "Atlas AS7-D", "unit:1234");
+
+        GmPresence seen = await(alice.gmPresences);
+        assertEquals("HANGAR", seen.tab());
+        assertEquals("Atlas AS7-D", seen.selection());
+        assertEquals("unit:1234", seen.selectionId());
+
+        ClientEvents bob = join("Bob", PASSWORD, VERSION);
+        await(bob.welcomes);
+        assertEquals("HANGAR", await(bob.gmPresences).tab(), "a player who joins later is told at once");
+    }
+
+    @Test
+    void aPlayerWhoSendsTheGmsPresenceIsDropped() throws Exception {
+        try (Socket socket = new Socket("localhost", host.getPort())) {
+            SessionCodec.write(socket.getOutputStream(), new Hello(VERSION, VERSION, PASSWORD, "Mallory"));
+            assertEquals("Mallory", await(hostEvents.joined).name());
+
+            // Only the host may say where the GM is looking
+            SessionCodec.write(socket.getOutputStream(), new GmPresence("HANGAR", "Atlas", "unit:1"));
+
+            assertEquals("Mallory", await(hostEvents.left));
+        }
+    }
+
+    @Test
+    void aPlayersLookHereReachesTheGmAndOtherPlayersUnderTheirRealName() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+        ConnectedPlayer aliceOnHost = await(hostEvents.joined);
+        try (Socket socket = new Socket("localhost", host.getPort())) {
+            SessionCodec.write(socket.getOutputStream(), new Hello(VERSION, VERSION, PASSWORD, "Mallory"));
+            assertEquals("Mallory", await(hostEvents.joined).name());
+
+            // Mallory claims to be the GM; the host must name the real sender
+            SessionCodec.write(socket.getOutputStream(),
+                  new LookHere("GM", LookHere.GM_COLOR_SLOT, "HANGAR", "Atlas AS7-D", "unit:1", false, 0, 0));
+
+            LookHere toGm = await(hostEvents.lookHeres);
+            assertEquals("Mallory", toGm.from());
+            assertNotEquals(LookHere.GM_COLOR_SLOT, toGm.colorSlot());
+            LookHere toAlice = await(alice.lookHeres);
+            assertEquals("Mallory", toAlice.from());
+            assertEquals("HANGAR", toAlice.tab());
+            assertEquals("unit:1", toAlice.selectionId());
+        }
+
+        clients.get(0).sendLookHere("TOE", "Alfa Lance", "formation:3", null);
+        LookHere fromAlice = await(hostEvents.lookHeres);
+        assertEquals("Alice", fromAlice.from());
+        assertEquals(aliceOnHost.colorSlot(), fromAlice.colorSlot());
+        assertNull(alice.lookHeres.poll(QUIET_MILLIS, TimeUnit.MILLISECONDS), "the sender is not pinged");
+    }
+
+    @Test
+    void lookHereSentAgainTooSoonIsDropped() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+
+        clients.get(0).sendLookHere("HANGAR", "", "", null);
+        clients.get(0).sendLookHere("PERSONNEL", "", "", null);
+
+        assertEquals("HANGAR", await(hostEvents.lookHeres).tab());
+        assertNull(hostEvents.lookHeres.poll(QUIET_MILLIS, TimeUnit.MILLISECONDS), "the second ping was dropped");
+        assertEquals(1, host.getPlayers().size(), "a fast second ping is ignored, not punished");
+    }
+
+    @Test
+    void aPlayersSpotIsPassedOnKeptOnTheTab() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+
+        clients.get(0).sendLookHere("FINANCES", "", "", new Point2D.Double(0.25, 1.7));
+
+        LookHere seen = await(hostEvents.lookHeres);
+        assertTrue(seen.hasSpot());
+        assertEquals("FINANCES", seen.tab());
+        assertEquals(0.25, seen.spotX(), 0.0001);
+        assertEquals(1.0, seen.spotY(), 0.0001, "a spot past the edge is moved back onto the tab");
+    }
+
+    @Test
+    void theGmsSpotReachesThePlayers() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+
+        host.publishLookHere("COMMAND_CENTER", "", "", new Point2D.Double(0.5, 0.1));
+
+        LookHere seen = await(alice.lookHeres);
+        assertTrue(seen.hasSpot());
+        assertEquals(0.5, seen.spotX(), 0.0001);
+        assertEquals(0.1, seen.spotY(), 0.0001);
+    }
+
+    @Test
+    void theGmsLookHereReachesEveryPlayerAsTheGm() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+
+        host.publishLookHere("WAREHOUSE", "Medium Laser", "part:7", null);
+
+        LookHere seen = await(alice.lookHeres);
+        assertEquals("GM", seen.from());
+        assertEquals(LookHere.GM_COLOR_SLOT, seen.colorSlot());
+        assertEquals("part:7", seen.selectionId());
+    }
+
+    @Test
+    void aPlayerWhoJoinsLaterTakesTheLowestFreeColour() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+        assertEquals(0, await(hostEvents.joined).colorSlot());
+        ClientEvents bob = join("Bob", PASSWORD, VERSION);
+        await(bob.welcomes);
+        assertEquals(1, await(hostEvents.joined).colorSlot());
+
+        clients.get(0).disconnect();
+        assertEquals("Alice", await(hostEvents.left));
+        ClientEvents carol = join("Carol", PASSWORD, VERSION);
+        await(carol.welcomes);
+
+        assertEquals(0, await(hostEvents.joined).colorSlot(), "Carol takes the colour Alice gave up");
+        int bobSlot = -1;
+        for (ConnectedPlayer player : host.getPlayers()) {
+            if (player.name().equals("Bob")) {
+                bobSlot = player.colorSlot();
+            }
+        }
+        assertEquals(1, bobSlot, "Bob is still connected and keeps his colour");
     }
 
     @Test
@@ -278,7 +440,7 @@ class SessionHandshakeTest {
         ClientEvents alice = join("Alice", PASSWORD, VERSION);
         await(alice.welcomes);
 
-        clients.get(0).sendPresence("x".repeat(500), "", List.of(), 0);
+        clients.get(0).sendPresence("x".repeat(500), "", "", List.of(), 0);
 
         assertEquals(SessionLimits.MAX_LABEL_LENGTH, await(hostEvents.presence).tab().length());
     }
@@ -290,7 +452,7 @@ class SessionHandshakeTest {
 
         clients.get(0).requestSnapshot();
         clients.get(0).requestSnapshot();
-        clients.get(0).sendPresence("HANGAR", "", List.of(), 0);
+        clients.get(0).sendPresence("HANGAR", "", "", List.of(), 0);
 
         assertEquals("Alice", await(hostEvents.snapshotRequests));
         // The presence message was sent after both requests, so both have been handled by now

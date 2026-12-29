@@ -79,6 +79,9 @@ public final class SessionLimits {
     /** The most messages that may wait to be sent on one connection before it is dropped as too slow. */
     public static final int MAX_QUEUED_MESSAGES = 64;
 
+    /** The shortest gap between two "Look here" pings from one player; pings sent closer together are dropped. */
+    public static final long LOOK_HERE_GAP_MILLIS = 2_000;
+
     private SessionLimits() {
         // Constants only
     }
