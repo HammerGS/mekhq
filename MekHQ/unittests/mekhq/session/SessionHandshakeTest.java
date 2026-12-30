@@ -41,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.geom.Point2D;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.Socket;
 import java.util.ArrayList;
@@ -211,6 +212,66 @@ class SessionHandshakeTest {
         await(alice.disconnects);
         assertTrue(host.getPlayers().isEmpty());
         assertNull(hostEvents.joined.poll());
+    }
+
+    @Test
+    void afterFiveWrongPasswordsEvenTheRightOneMustWait() throws Exception {
+        for (int i = 0; i < SessionLimits.MAX_WRONG_PASSWORDS; i++) {
+            assertEquals(RejectReason.BAD_PASSWORD, await(join("Mallory", "guess" + i, VERSION).rejects).reason());
+        }
+
+        assertEquals(RejectReason.TOO_MANY_TRIES, await(join("Mallory", PASSWORD, VERSION).rejects).reason());
+        assertTrue(host.getPlayers().isEmpty());
+    }
+
+    @Test
+    void theRightPasswordWipesOutEarlierMistakes() throws Exception {
+        for (int i = 0; i < (SessionLimits.MAX_WRONG_PASSWORDS - 1); i++) {
+            await(join("Alice", "typo", VERSION).rejects);
+        }
+        await(join("Alice", PASSWORD, VERSION).welcomes);
+
+        assertEquals(RejectReason.BAD_PASSWORD, await(join("Bob", "typo", VERSION).rejects).reason());
+        await(join("Bob", PASSWORD, VERSION).welcomes);
+    }
+
+    @Test
+    void tooManyWaitingConnectionsAreTurnedAwayWithoutHurtingPlayers() throws Exception {
+        ClientEvents alice = join("Alice", PASSWORD, VERSION);
+        await(alice.welcomes);
+        List<Socket> strangers = new ArrayList<>();
+        try {
+            for (int i = 0; i < SessionLimits.MAX_WAITING_PER_ADDRESS; i++) {
+                strangers.add(new Socket("localhost", host.getPort()));
+            }
+            try (Socket oneTooMany = new Socket("localhost", host.getPort())) {
+                oneTooMany.setSoTimeout(5_000);
+                assertEquals(-1, oneTooMany.getInputStream().read(), "the host closes it at once");
+            }
+
+            host.publishSnapshot(SnapshotReason.MANUAL, "3052-04-15", new byte[] { 1 });
+            await(alice.snapshots);
+        } finally {
+            for (Socket stranger : strangers) {
+                stranger.close();
+            }
+        }
+    }
+
+    @Test
+    void aPayloadSentBeforeLoggingInIsRefusedWithoutWaitingForIt() throws Exception {
+        try (Socket socket = new Socket("localhost", host.getPort())) {
+            socket.setSoTimeout(5_000);
+            byte[] header = "{\"type\":\"SNAPSHOT\"}".getBytes();
+            DataOutputStream output = new DataOutputStream(socket.getOutputStream());
+            output.writeInt(header.length);
+            output.write(header);
+            // Claims the largest copy allowed, then sends none of it. A host that set aside the memory would sit waiting
+            output.writeLong(SessionLimits.MAX_PAYLOAD_BYTES);
+            output.flush();
+
+            assertEquals(-1, socket.getInputStream().read());
+        }
     }
 
     @Test

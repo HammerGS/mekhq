@@ -34,6 +34,7 @@ package mekhq.session;
 
 import java.awt.geom.Point2D;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.security.MessageDigest;
@@ -80,7 +81,9 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
 
     /** What the host tracks for one connection. All fields are guarded by {@link #lock}. */
     private static final class PlayerState {
+        private final InetAddress address;
         private final long connectedAtMillis = System.currentTimeMillis();
+        private boolean refused;
         private @Nullable String name;
         private String tab = "";
         private String selection = "";
@@ -92,6 +95,10 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
         private long lastPingSentMillis = System.currentTimeMillis();
         private long lastSnapshotRequestMillis;
         private long lastLookHereMillis;
+
+        private PlayerState(InetAddress address) {
+            this.address = address;
+        }
 
         private boolean hasJoined() {
             return name != null;
@@ -112,6 +119,9 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
     private final Executor callbackExecutor;
     private final Object lock = new Object();
     private final Map<SessionConnection, PlayerState> players = new LinkedHashMap<>();
+    /** Slows down password guessing. Guarded by {@link #lock}. */
+    private final LoginGuard loginGuard = new LoginGuard();
+    private boolean turningAwayConnections;
     /** Where the GM is looking, sent to each player as they join. Guarded by {@link #lock}. */
     private GmPresence gmPresence = new GmPresence("", "", "");
     private @Nullable ServerSocket serverSocket;
@@ -332,11 +342,16 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
         while (running) {
             try {
                 Socket playerSocket = socket.accept();
+                InetAddress address = playerSocket.getInetAddress();
+                if (!hasRoomToWait(address)) {
+                    playerSocket.close();
+                    continue;
+                }
                 playerSocket.setTcpNoDelay(true);
                 SessionConnection connection = new SessionConnection(playerSocket,
-                      String.valueOf(playerSocket.getRemoteSocketAddress()), this);
+                      String.valueOf(playerSocket.getRemoteSocketAddress()), this, false);
                 synchronized (lock) {
-                    players.put(connection, new PlayerState());
+                    players.put(connection, new PlayerState(address));
                 }
                 LOGGER.info("[CampaignSession] Connection from {}", connection.getRemoteAddress());
                 connection.start();
@@ -349,12 +364,47 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
         LOGGER.info("[CampaignSession] No longer accepting players on port {}", socket.getLocalPort());
     }
 
+    /**
+     * Keeps strangers from filling the host with connections that never log in.
+     *
+     * @param address where the new connection is from
+     *
+     * @return {@code true} if the connection may wait to log in
+     */
+    private boolean hasRoomToWait(InetAddress address) {
+        synchronized (lock) {
+            int waiting = 0;
+            int waitingFromAddress = 0;
+            for (PlayerState state : players.values()) {
+                if (state.hasJoined()) {
+                    continue;
+                }
+                waiting++;
+                if (state.address.equals(address)) {
+                    waitingFromAddress++;
+                }
+            }
+            boolean hasRoom = LoginGuard.hasRoomToWait(waiting, waitingFromAddress);
+            // Logged once per rush, so a flood of connections does not flood the log too
+            if (!hasRoom && !turningAwayConnections) {
+                LOGGER.warn("[CampaignSession] Turning away connections: {} waiting to log in, {} of them from {}",
+                      waiting, waitingFromAddress, address.getHostAddress());
+            }
+            turningAwayConnections = !hasRoom;
+            return hasRoom;
+        }
+    }
+
     @Override
     public void onMessage(SessionConnection connection, SessionFrame frame) {
         SessionMessage message = frame.message();
         synchronized (lock) {
             PlayerState state = players.get(connection);
             if (state == null) {
+                return;
+            }
+            if (state.refused) {
+                // Already told no, and closing. Anything more it sends must not count as another try
                 return;
             }
             if (!state.hasJoined()) {
@@ -389,8 +439,9 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
 
     private void handleHello(SessionConnection connection, PlayerState state, Hello hello) {
         String name = (hello.playerName() == null) ? "" : hello.playerName().strip();
-        RejectReason refusal = checkHello(hello, name);
+        RejectReason refusal = checkHello(hello, name, state.address);
         if (refusal != null) {
+            state.refused = true;
             String detail = (refusal == RejectReason.VERSION_MISMATCH)
                   ? ("MekHQ " + settings.mekhqVersion() + ", MegaMek " + settings.megamekVersion())
                   : "";
@@ -418,17 +469,27 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
     /**
      * @return why the player is refused, or {@code null} if they may join
      */
-    private @Nullable RejectReason checkHello(Hello hello, String name) {
+    private @Nullable RejectReason checkHello(Hello hello, String name, InetAddress address) {
         boolean isSameMekHQ = settings.mekhqVersion().equals(hello.mekhqVersion());
         boolean isSameMegaMek = settings.megamekVersion().equals(hello.megamekVersion());
         if (!isSameMekHQ || !isSameMegaMek) {
             return RejectReason.VERSION_MISMATCH;
         }
+        long now = System.currentTimeMillis();
+        if (loginGuard.mustWait(address, now)) {
+            return RejectReason.TOO_MANY_TRIES;
+        }
         String offered = (hello.sessionPassword() == null) ? "" : hello.sessionPassword();
         // Constant-time compare, so timing does not leak how much of the password was right
         if (!MessageDigest.isEqual(SessionCodec.utf8(settings.password()), SessionCodec.utf8(offered))) {
+            if (loginGuard.recordWrongPassword(address, now)) {
+                LOGGER.warn("[CampaignSession] {} wrong passwords from {}; refusing it for {} seconds",
+                      SessionLimits.MAX_WRONG_PASSWORDS, address.getHostAddress(),
+                      SessionLimits.WRONG_PASSWORD_WAIT_MILLIS / 1_000);
+            }
             return RejectReason.BAD_PASSWORD;
         }
+        loginGuard.recordRightPassword(address);
         if (name.isEmpty() || (name.length() > SessionLimits.MAX_NAME_LENGTH)) {
             return RejectReason.BAD_NAME;
         }
@@ -541,6 +602,7 @@ public final class CampaignSessionHost implements SessionConnection.Handler {
         List<String> dropReasons = new ArrayList<>();
         long now = System.currentTimeMillis();
         synchronized (lock) {
+            loginGuard.forgetOld(now);
             for (Map.Entry<SessionConnection, PlayerState> entry : players.entrySet()) {
                 SessionConnection connection = entry.getKey();
                 PlayerState state = entry.getValue();

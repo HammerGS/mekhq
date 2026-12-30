@@ -50,6 +50,8 @@ public sealed interface SessionMessage {
         NAME_TAKEN,
         BAD_NAME,
         SESSION_FULL,
+        /** Too many wrong passwords came from this address, so it must wait before trying again. */
+        TOO_MANY_TRIES,
         KICKED
     }
 

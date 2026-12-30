@@ -82,6 +82,18 @@ public final class SessionLimits {
     /** The shortest gap between two "Look here" pings from one player; pings sent closer together are dropped. */
     public static final long LOOK_HERE_GAP_MILLIS = 2_000;
 
+    /** The most connections that may be waiting to log in at once. Joined players do not count. */
+    public static final int MAX_WAITING_CONNECTIONS = 16;
+
+    /** The most connections from one address that may be waiting to log in at once. */
+    public static final int MAX_WAITING_PER_ADDRESS = 4;
+
+    /** How many wrong passwords in a row one address may send before it is made to wait. */
+    public static final int MAX_WRONG_PASSWORDS = 5;
+
+    /** How long an address waits after too many wrong passwords, in milliseconds. */
+    public static final long WRONG_PASSWORD_WAIT_MILLIS = 60_000;
+
     private SessionLimits() {
         // Constants only
     }

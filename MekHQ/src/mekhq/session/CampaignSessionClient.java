@@ -108,7 +108,7 @@ public final class CampaignSessionClient implements SessionConnection.Handler {
             throw exception;
         }
         SessionConnection opened = new SessionConnection(socket, settings.hostAddress() + ":" + settings.port(),
-              this);
+              this, true);
         synchronized (lock) {
             connection = opened;
             lastPingSentMillis = System.currentTimeMillis();

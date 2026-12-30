@@ -68,7 +68,7 @@ class SessionCodecTest {
     private static SessionFrame roundTrip(SessionMessage message, byte[] payload) throws IOException {
         ByteArrayOutputStream wire = new ByteArrayOutputStream();
         SessionCodec.write(wire, message, payload);
-        return SessionCodec.read(new ByteArrayInputStream(wire.toByteArray()));
+        return SessionCodec.read(new ByteArrayInputStream(wire.toByteArray()), true);
     }
 
     private static byte[] rawFrame(String header, long payloadLength, byte[] payload) throws IOException {
@@ -119,8 +119,8 @@ class SessionCodecTest {
         SessionCodec.write(wire, new Snapshot(2, "3025-01-01", SnapshotReason.MANUAL), new byte[] { 9 });
         ByteArrayInputStream input = new ByteArrayInputStream(wire.toByteArray());
 
-        assertEquals(new Ping(1), SessionCodec.read(input).message());
-        SessionFrame second = SessionCodec.read(input);
+        assertEquals(new Ping(1), SessionCodec.read(input, true).message());
+        SessionFrame second = SessionCodec.read(input, true);
         assertEquals(new Snapshot(2, "3025-01-01", SnapshotReason.MANUAL), second.message());
         assertArrayEquals(new byte[] { 9 }, second.payload());
     }
@@ -135,7 +135,7 @@ class SessionCodecTest {
     void aPayloadOnAnyOtherMessageIsRefusedOnRead() throws IOException {
         byte[] wire = rawFrame("{\"type\":\"PRESENCE\",\"tab\":\"HANGAR\"}", 3, new byte[] { 1, 2, 3 });
 
-        assertThrows(SessionProtocolException.class, () -> SessionCodec.read(new ByteArrayInputStream(wire)));
+        assertThrows(SessionProtocolException.class, () -> SessionCodec.read(new ByteArrayInputStream(wire), true));
     }
 
     @Test
@@ -144,7 +144,7 @@ class SessionCodecTest {
         new DataOutputStream(wire).writeInt(SessionLimits.MAX_HEADER_BYTES + 1);
 
         assertThrows(SessionProtocolException.class,
-              () -> SessionCodec.read(new ByteArrayInputStream(wire.toByteArray())));
+              () -> SessionCodec.read(new ByteArrayInputStream(wire.toByteArray()), true));
     }
 
     @Test
@@ -153,7 +153,7 @@ class SessionCodecTest {
         new DataOutputStream(wire).writeInt(-1);
 
         assertThrows(SessionProtocolException.class,
-              () -> SessionCodec.read(new ByteArrayInputStream(wire.toByteArray())));
+              () -> SessionCodec.read(new ByteArrayInputStream(wire.toByteArray()), true));
     }
 
     @Test
@@ -161,28 +161,28 @@ class SessionCodecTest {
         byte[] wire = rawFrame("{\"type\":\"SNAPSHOT\",\"snapshotSeq\":1}", SessionLimits.MAX_PAYLOAD_BYTES + 1,
               new byte[0]);
 
-        assertThrows(SessionProtocolException.class, () -> SessionCodec.read(new ByteArrayInputStream(wire)));
+        assertThrows(SessionProtocolException.class, () -> SessionCodec.read(new ByteArrayInputStream(wire), true));
     }
 
     @Test
     void anUnknownTypeIsRefused() throws IOException {
         byte[] wire = rawFrame("{\"type\":\"SET_FUNDS\",\"amount\":1000000}", 0, new byte[0]);
 
-        assertThrows(SessionProtocolException.class, () -> SessionCodec.read(new ByteArrayInputStream(wire)));
+        assertThrows(SessionProtocolException.class, () -> SessionCodec.read(new ByteArrayInputStream(wire), true));
     }
 
     @Test
     void aHeaderWithNoTypeIsRefused() throws IOException {
         byte[] wire = rawFrame("{\"tab\":\"HANGAR\"}", 0, new byte[0]);
 
-        assertThrows(SessionProtocolException.class, () -> SessionCodec.read(new ByteArrayInputStream(wire)));
+        assertThrows(SessionProtocolException.class, () -> SessionCodec.read(new ByteArrayInputStream(wire), true));
     }
 
     @Test
     void aHeaderThatIsNotJsonIsRefused() throws IOException {
         byte[] wire = rawFrame("this is not json", 0, new byte[0]);
 
-        assertThrows(SessionProtocolException.class, () -> SessionCodec.read(new ByteArrayInputStream(wire)));
+        assertThrows(SessionProtocolException.class, () -> SessionCodec.read(new ByteArrayInputStream(wire), true));
     }
 
     @Test
@@ -191,7 +191,7 @@ class SessionCodecTest {
         SessionCodec.write(wire, new Snapshot(1, "3025-01-01", SnapshotReason.CONNECT), new byte[100]);
         byte[] truncated = Arrays.copyOf(wire.toByteArray(), wire.size() - 10);
 
-        assertThrows(EOFException.class, () -> SessionCodec.read(new ByteArrayInputStream(truncated)));
+        assertThrows(EOFException.class, () -> SessionCodec.read(new ByteArrayInputStream(truncated), true));
     }
 
     @Test
@@ -207,5 +207,16 @@ class SessionCodecTest {
         byte[] bomb = SessionCodec.gzip(new byte[1024 * 1024]);
 
         assertThrows(SessionProtocolException.class, () -> SessionCodec.gunzip(bomb, 64 * 1024));
+    }
+
+    @Test
+    void aSideThatTakesNoPayloadRefusesItWithoutReadingIt() throws IOException {
+        ByteArrayOutputStream wire = new ByteArrayOutputStream();
+        SessionCodec.write(wire, new Snapshot(1, "3052-04-14", SnapshotReason.MANUAL), new byte[1000]);
+        ByteArrayInputStream input = new ByteArrayInputStream(wire.toByteArray());
+
+        assertThrows(SessionProtocolException.class, () -> SessionCodec.read(input, false));
+
+        assertEquals(1000, input.available(), "the payload is left unread");
     }
 }

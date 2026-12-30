@@ -35,6 +35,7 @@ package mekhq.session;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.EOFException;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -83,22 +84,54 @@ final class SessionConnection {
      */
     private record Outgoing(SessionMessage message, byte[] payload, String closeReason) {}
 
+    /**
+     * Notes the time whenever any bytes arrive. A large campaign copy can take minutes on a slow link, and it must not
+     * look like silence while it is still coming in.
+     */
+    private final class HeardInputStream extends FilterInputStream {
+        private HeardInputStream(InputStream source) {
+            super(source);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value >= 0) {
+                lastHeardMillis = System.currentTimeMillis();
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int count = super.read(buffer, offset, length);
+            if (count > 0) {
+                lastHeardMillis = System.currentTimeMillis();
+            }
+            return count;
+        }
+    }
+
     private final Socket socket;
     private final String label;
     private final Handler handler;
+    private final boolean acceptsPayload;
     private final BlockingQueue<Outgoing> sendQueue = new LinkedBlockingQueue<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private volatile long lastHeardMillis = System.currentTimeMillis();
 
     /**
-     * @param socket  the open socket
-     * @param label   a short name for log lines and thread names
-     * @param handler receives messages and the close
+     * @param socket         the open socket
+     * @param label          a short name for log lines and thread names
+     * @param handler        receives messages and the close
+     * @param acceptsPayload {@code true} if the other side may send campaign copies. Only the host sends them, so the
+     *                       host passes {@code false} and drops anyone who tries
      */
-    SessionConnection(Socket socket, String label, Handler handler) {
+    SessionConnection(Socket socket, String label, Handler handler, boolean acceptsPayload) {
         this.socket = socket;
         this.label = label;
         this.handler = handler;
+        this.acceptsPayload = acceptsPayload;
     }
 
     /** Starts the reader and writer threads. */
@@ -180,7 +213,7 @@ final class SessionConnection {
     }
 
     /**
-     * @return how long ago the last message arrived, in milliseconds
+     * @return how long ago anything last arrived, part of a message included, in milliseconds
      */
     long millisSinceLastHeard() {
         return System.currentTimeMillis() - lastHeardMillis;
@@ -195,10 +228,9 @@ final class SessionConnection {
 
     private void readLoop() {
         try {
-            InputStream input = new BufferedInputStream(socket.getInputStream());
+            InputStream input = new BufferedInputStream(new HeardInputStream(socket.getInputStream()));
             while (!closed.get()) {
-                SessionFrame frame = SessionCodec.read(input);
-                lastHeardMillis = System.currentTimeMillis();
+                SessionFrame frame = SessionCodec.read(input, acceptsPayload);
                 handler.onMessage(this, frame);
             }
         } catch (EOFException exception) {

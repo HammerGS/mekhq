@@ -161,7 +161,8 @@ public final class SessionCodec {
     /**
      * Reads one frame, waiting until all of it has arrived.
      *
-     * @param stream where to read from
+     * @param stream         where to read from
+     * @param acceptsPayload {@code false} to refuse any payload, before setting aside memory for it
      *
      * @return the message and its payload
      *
@@ -169,7 +170,7 @@ public final class SessionCodec {
      * @throws SessionProtocolException if the frame breaks a size limit or cannot be understood
      * @throws IOException              if the stream cannot be read
      */
-    public static SessionFrame read(InputStream stream) throws IOException {
+    public static SessionFrame read(InputStream stream, boolean acceptsPayload) throws IOException {
         DataInputStream data = new DataInputStream(stream);
 
         int headerLength = data.readInt();
@@ -183,6 +184,9 @@ public final class SessionCodec {
         long payloadLength = data.readLong();
         if ((payloadLength < 0) || (payloadLength > SessionLimits.MAX_PAYLOAD_BYTES)) {
             throw new SessionProtocolException("Payload length " + payloadLength + " is outside the limits");
+        }
+        if ((payloadLength > 0) && !acceptsPayload) {
+            throw new SessionProtocolException("A payload of " + payloadLength + " bytes is not accepted here");
         }
         if ((payloadLength > 0) && !(message instanceof Snapshot)) {
             throw new SessionProtocolException("Only a snapshot may carry a payload");
